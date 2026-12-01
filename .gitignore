@@ -1,0 +1,19 @@
+# Binaries & build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+/agci
+/bin/
+/dist/
+
+# Coverage
+coverage.*
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
