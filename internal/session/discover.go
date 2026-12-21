@@ -11,8 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -125,7 +125,6 @@ func inWorkspace(cwd, workspaceURIs string) bool {
 	}
 	return false
 }
-
 
 // DefaultLogRoots returns candidate Antigravity brain/log directories that
 // exist on the current machine without hardcoding any username.
