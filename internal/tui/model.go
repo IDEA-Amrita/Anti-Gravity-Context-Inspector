@@ -1,66 +1,203 @@
 package tui
 
 import (
-	"strings"
-	"unicode"
+	"context"
+	"os"
+	"path/filepath"
+	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/bubbles/viewport"
+
+	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/matrix"
+	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/session"
+	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/transcript"
+	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/watcher"
 )
 
-type model struct {
-	sessionLabel string
-	width        int
+// ScreenMode distinguishes the interactive session picker from the two-pane inspector.
+type ScreenMode int
+
+const (
+	ScreenInspector ScreenMode = iota
+	ScreenPicker
+)
+
+// Options configures optional TUI features such as live monitoring and session discovery.
+type Options struct {
+	Live     bool
+	LogRoots []string
+	ASCII    bool
 }
 
-// Run starts the terminal UI for the selected transcript.
-func Run(sessionLabel string) error {
-	sessionLabel = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return '�'
+// FocusPane identifies which pane currently receives navigation keys.
+type FocusPane int
+
+const (
+	FocusMatrix FocusPane = iota
+	FocusInspector
+)
+
+// InputMode identifies modal input states in the TUI.
+type InputMode int
+
+const (
+	ModeNormal InputMode = iota
+	ModeSearch
+	ModeHelp
+)
+
+// FullIndexLoadedMsg is sent when background indexing of transcript_full.jsonl completes.
+type FullIndexLoadedMsg struct {
+	Index *transcript.FullIndex
+	Err   error
+}
+
+// PayloadLoadedMsg carries an asynchronously loaded raw JSON payload.
+// Seq is compared against Model.payloadSeq to discard stale responses.
+type PayloadLoadedMsg struct {
+	Seq              uint64
+	RecordID         int
+	SanitizedRaw     string
+	FromFull         bool
+	FallbackReason   string
+	DisplayTruncated bool
+	Err              error
+}
+
+// Model holds all state for the AGCI Bubble Tea application.
+type Model struct {
+	transcriptPath string
+	sessionName    string
+	summary        *transcript.SessionSummary
+	stepByRecordID map[int]transcript.StepMetadata
+
+	fullPath       string
+	hasFull        bool
+	fullIndex      *transcript.FullIndex
+	fullIndexReady bool
+
+	grid          *matrix.Grid
+	tokensPerCell int // 0 = adaptive
+
+	cursorRow        int
+	cursorCol        int
+	matrixScrollRow  int
+	selectedRecordID int
+	cellRecordPos    int
+
+	filterCategory transcript.Category // "" = all
+	focus          FocusPane
+	mode           InputMode
+
+	searchInput    string
+	searchQuery    string
+	searchMatches  []int // matching RecordIDs
+	searchMatchPos int
+
+	inspectorVP               viewport.Model
+	inspectorHOffset          int
+	inspectorLoading          bool
+	inspectorErr              error
+	inspectorPlainRaw         string
+	inspectorRawLines         []string
+	inspectorFromFull         bool
+	inspectorFallback         string
+	inspectorDisplayTruncated bool
+	rawJSONMode               bool
+	wordWrap                  bool
+	asciiGlyphs               bool
+	payloadSeq                uint64
+
+	width     int
+	height    int
+	statusMsg string
+
+	screen    ScreenMode
+	opts      Options
+	hasPicker bool
+
+	// Session picker state
+	sessions          []session.SessionInfo
+	filteredSessions  []session.SessionInfo
+	pickerCursor      int
+	pickerScroll      int
+	pickerSearching   bool
+	pickerSearchInput string
+	pickerQuery       string
+	pickerWarnings    []string
+	pickerErr         error
+
+	// Live monitoring state
+	liveEnabled     bool
+	livePaused      bool
+	followLatest    bool
+	newRecordsCount int
+	lastRefreshAt   time.Time
+	watcherCancel   context.CancelFunc
+	watcherCh       <-chan watcher.UpdateEvent
+	watcherActive   bool
+}
+
+// NewModel initializes a Model from a parsed SessionSummary.
+func NewModel(transcriptPath string, summary *transcript.SessionSummary) Model {
+	return NewModelWithOptions(transcriptPath, summary, Options{})
+}
+
+// NewModelWithOptions initializes a Model with live-monitoring or discovery options.
+func NewModelWithOptions(transcriptPath string, summary *transcript.SessionSummary, opts Options) Model {
+	if summary == nil {
+		summary = &transcript.SessionSummary{
+			FilePath:         transcriptPath,
+			TokensByCategory: make(map[transcript.Category]int),
 		}
-		return r
-	}, sessionLabel)
-	_, err := tea.NewProgram(model{sessionLabel: sessionLabel, width: 80}, tea.WithAltScreen()).Run()
-	return err
+	}
+	stepMap := make(map[int]transcript.StepMetadata, len(summary.Steps))
+	for _, s := range summary.Steps {
+		stepMap[s.RecordID] = s
+	}
+
+	fullPath, hasFull := transcript.ResolveCompanionFullPath(transcriptPath)
+	sessionName := filepath.Base(filepath.Dir(transcriptPath))
+	if sessionName == "." || sessionName == "/" {
+		sessionName = filepath.Base(transcriptPath)
+	}
+
+	vp := viewport.New(40, 15)
+
+	m := Model{
+		transcriptPath:   transcriptPath,
+		sessionName:      SanitizeTerminalText(sessionName),
+		summary:          summary,
+		stepByRecordID:   stepMap,
+		fullPath:         fullPath,
+		hasFull:          hasFull,
+		selectedRecordID: -1,
+		inspectorVP:      vp,
+		width:            100,
+		height:           30,
+		screen:           ScreenInspector,
+		opts:             opts,
+		liveEnabled:      opts.Live,
+		asciiGlyphs:      opts.ASCII || os.Getenv("AGCI_ASCII") == "1",
+	}
+	if len(summary.Steps) > 0 {
+		m.selectedRecordID = summary.Steps[0].RecordID
+		m.payloadSeq = 1
+		m.inspectorLoading = true
+	}
+	m.rebuildGrid()
+	return m
 }
 
-func (m model) Init() tea.Cmd { return nil }
-
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.WindowSizeMsg:
-		m.width = msg.Width
-	case tea.KeyMsg:
-		if msg.String() == "q" || msg.String() == "ctrl+c" {
-			return m, tea.Quit
-		}
+// NewPickerModel initializes the TUI on the interactive session picker screen.
+func NewPickerModel(opts Options) Model {
+	return Model{
+		screen:      ScreenPicker,
+		hasPicker:   true,
+		opts:        opts,
+		liveEnabled: opts.Live,
+		inspectorVP: viewport.New(40, 15),
+		width:       100,
+		height:      30,
 	}
-	return m, nil
-}
-
-func (m model) View() string {
-	if m.width <= 0 {
-		return ""
-	}
-
-	header := []string{"Anti-Gravity Context Inspector", m.sessionLabel}
-	for i, line := range header {
-		header[i] = ansi.Truncate(line, m.width, "…")
-	}
-
-	grid := "Token grid\nTranscript reader pending"
-	inspector := "Payload inspector\nNo block selected"
-	panes := grid + "\n\n" + inspector
-	if m.width >= 76 {
-		width := (m.width - 3) / 2
-		panes = lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(width).Render(grid), " │ ", inspector)
-	}
-
-	lines := strings.Split(panes, "\n")
-	for i, line := range lines {
-		lines[i] = ansi.Truncate(line, m.width, "…")
-	}
-	return strings.Join(header, "\n") + "\n\n" + strings.Join(lines, "\n") + "\n\n" + ansi.Truncate("q  Quit", m.width, "…")
 }
