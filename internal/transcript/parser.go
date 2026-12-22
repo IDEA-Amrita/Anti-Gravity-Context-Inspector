@@ -183,6 +183,33 @@ func parseLine(trimmed []byte, offset, rawLen int64) (StepMetadata, error) {
 	}, nil
 }
 
+// EstimateRecoveredStep returns an estimate only when the matching full
+// record contains all the fields that were truncated in the compact log.
+func EstimateRecoveredStep(compact StepMetadata, payload []byte) (int, bool) {
+	if len(compact.TruncatedFields) == 0 {
+		return 0, false
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &fields); err != nil {
+		return 0, false
+	}
+	var stepIndex *int
+	if err := json.Unmarshal(fields["step_index"], &stepIndex); err != nil || stepIndex == nil || *stepIndex != compact.StepIndex {
+		return 0, false
+	}
+	for _, name := range compact.TruncatedFields {
+		value, ok := fields[name]
+		if !ok || bytes.Equal(value, []byte("null")) {
+			return 0, false
+		}
+	}
+	full, err := parseLine(payload, 0, int64(len(payload)))
+	if err != nil || len(full.TruncatedFields) != 0 || (compact.Type != "" && full.Type != compact.Type) {
+		return 0, false
+	}
+	return full.EstimatedTokens, true
+}
+
 func classifyStep(raw rawStep, hasToolCalls bool) Category {
 	switch raw.Type {
 	case "USER_INPUT":

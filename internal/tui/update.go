@@ -122,6 +122,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.fullIndex = msg.Index
 			m.fullIndexReady = true
 		}
+		m.reconcileEstimate(msg.RecordID, msg.RecoveredEstimate)
 		m.inspectorCopyRaw = msg.Raw
 		m.inspectorErr = msg.Err
 		m.inspectorFromFull = msg.FromFull
