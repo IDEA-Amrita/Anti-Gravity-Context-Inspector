@@ -91,6 +91,7 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 		m.cancelSearch()
 		m.searchMatches = nil
 		m.summary = ev.ResetSummary
+		m.compactEstimates = nil
 		m.stepByRecordID = make(map[int]transcript.StepMetadata, len(m.summary.Steps))
 		for _, s := range m.summary.Steps {
 			m.stepByRecordID[s.RecordID] = s
@@ -108,6 +109,15 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 	}
 
 	if ev.HasFullUpdate {
+		if ev.FullReset && len(m.compactEstimates) > 0 {
+			for i, step := range m.summary.Steps {
+				if compact, ok := m.compactEstimates[step.RecordID]; ok {
+					m.setEstimate(i, compact)
+				}
+			}
+			m.compactEstimates = nil
+			m.rebuildGrid()
+		}
 		m.fullPath, m.hasFull = transcript.ResolveCompanionFullPath(m.transcriptPath)
 		if ev.FullReset || m.fullIndex == nil {
 			m.fullIndex = &transcript.FullIndex{

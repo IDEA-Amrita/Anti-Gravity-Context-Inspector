@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -93,6 +94,8 @@ func (m *Model) rebuildGrid() {
 		m.selectedRecordID = m.grid.Cells[0].PrimaryRecordID
 		m.cellRecordPos = 0
 	}
+	cell, _ := m.grid.CellAt(m.cursorRow, m.cursorCol)
+	m.cellRecordPos = slices.Index(cell.RecordIDs, m.selectedRecordID)
 	m.ensureCursorVisible()
 }
 

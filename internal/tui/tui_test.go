@@ -382,3 +382,77 @@ func TestCopySourceSurvivesInspectorDisplayCap(t *testing.T) {
 		t.Fatal("clipboard source differs from the full record")
 	}
 }
+
+func TestRecoveredEstimateUpdatesGridAndTotalsOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+	full := filepath.Join(dir, "transcript_full.jsonl")
+	compactJSON := "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"ask!\"}\n" +
+		"{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"tiny\",\"truncated_fields\":[\"content\"]}\n"
+	fullJSON := "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"" + strings.Repeat("0123", 40) + "\"}\n"
+	if err := os.WriteFile(path, []byte(compactJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(fullJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := transcript.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(path, summary)
+	m.selectedRecordID = 1
+	m.rebuildGrid()
+	assertWeight := func(want int) {
+		t.Helper()
+		if m.selectedRecordID != 1 || m.stepByRecordID[1].EstimatedTokens != want ||
+			m.summary.Steps[1].EstimatedTokens != want || m.summary.TokensByCategory[transcript.CategoryResponse] != want ||
+			m.summary.TotalEstimated != 1+want || m.grid.TotalTokens != 1+want {
+			t.Fatalf("want selected record 1 with weight %d and total %d; got record %d, weight %d, categories %v, total %d, grid %d",
+				want, 1+want, m.selectedRecordID, m.stepByRecordID[1].EstimatedTokens, m.summary.TokensByCategory, m.summary.TotalEstimated, m.grid.TotalTokens)
+		}
+		cell, ok := m.grid.CellAt(m.cursorRow, m.cursorCol)
+		if !ok || m.cellRecordPos < 0 || m.cellRecordPos >= len(cell.RecordIDs) || cell.RecordIDs[m.cellRecordPos] != 1 {
+			t.Fatalf("cursor lost the selected record: %+v", cell)
+		}
+	}
+	assertWeight(1)
+	msg := m.triggerPayloadLoad()().(PayloadLoadedMsg)
+	if msg.RecoveredEstimate == nil || *msg.RecoveredEstimate != 40 {
+		t.Fatalf("expected full payload estimate of 40, got %+v", msg.RecoveredEstimate)
+	}
+	stale := msg
+	stale.Seq--
+	next, _ := m.Update(stale)
+	m = next.(Model)
+	assertWeight(1)
+	for i := 0; i < 2; i++ {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+		assertWeight(40)
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 65, Height: 20})
+	m = next.(Model)
+	assertWeight(40)
+
+	next, _ = m.Update(WatcherEventMsg{Event: watcher.UpdateEvent{HasFullUpdate: true, FullReset: true}})
+	m = next.(Model)
+	assertWeight(1)
+	next, _ = m.Update(msg)
+	m = next.(Model)
+	assertWeight(1)
+}
+
+func TestRecoveredEstimateRequiresAllTruncatedFields(t *testing.T) {
+	compact := transcript.StepMetadata{StepIndex: 1, Type: "PLANNER_RESPONSE", TruncatedFields: []string{"content", "thinking"}}
+	for _, payload := range []string{
+		`{"step_index":1,"type":"PLANNER_RESPONSE","content":"found"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","content":"found","thinking":null}`,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","content":"found","thinking":"found"}`,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","content":"found","thinking":"found","truncated_fields":["thinking"]}`,
+	} {
+		if _, ok := transcript.EstimateRecoveredStep(compact, []byte(payload)); ok {
+			t.Errorf("unexpected recovery for %s", payload)
+		}
+	}
+}

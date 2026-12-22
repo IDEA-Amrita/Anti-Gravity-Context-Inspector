@@ -41,6 +41,15 @@ func loadPayloadCmd(
 			}
 		}
 
+		var recoveredEstimate *int
+		if fromFull && fallback == "" {
+			if estimate, ok := transcript.EstimateRecoveredStep(step, raw); ok {
+				recoveredEstimate = &estimate
+			} else if len(step.TruncatedFields) > 0 {
+				fallback = "Full payload could not be verified; estimate remains provisional"
+			}
+		}
+
 		sanitized := SanitizeTerminalText(string(raw))
 		displayTrunc := false
 		if len(sanitized) > maxInspectorDisplayBytes {
@@ -53,14 +62,15 @@ func loadPayloadCmd(
 		}
 
 		return PayloadLoadedMsg{
-			Seq:              seq,
-			RecordID:         step.RecordID,
-			SanitizedRaw:     sanitized,
-			Raw:              string(raw),
-			Index:            idx,
-			FromFull:         fromFull,
-			FallbackReason:   SanitizeTerminalText(fallback),
-			DisplayTruncated: displayTrunc,
+			Seq:               seq,
+			RecordID:          step.RecordID,
+			SanitizedRaw:      sanitized,
+			Raw:               string(raw),
+			RecoveredEstimate: recoveredEstimate,
+			Index:             idx,
+			FromFull:          fromFull,
+			FallbackReason:    SanitizeTerminalText(fallback),
+			DisplayTruncated:  displayTrunc,
 		}
 	}
 }

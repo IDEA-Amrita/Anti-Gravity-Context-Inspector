@@ -49,23 +49,25 @@ const (
 // PayloadLoadedMsg carries an asynchronously loaded raw JSON payload.
 // Seq is compared against Model.payloadSeq to discard stale responses.
 type PayloadLoadedMsg struct {
-	Seq              uint64
-	Raw              string
-	Index            *transcript.FullIndex
-	RecordID         int
-	SanitizedRaw     string
-	FromFull         bool
-	FallbackReason   string
-	DisplayTruncated bool
-	Err              error
+	Seq               uint64
+	Raw               string
+	RecoveredEstimate *int
+	Index             *transcript.FullIndex
+	RecordID          int
+	SanitizedRaw      string
+	FromFull          bool
+	FallbackReason    string
+	DisplayTruncated  bool
+	Err               error
 }
 
 // Model holds all state for the AGCI Bubble Tea application.
 type Model struct {
-	transcriptPath string
-	sessionName    string
-	summary        *transcript.SessionSummary
-	stepByRecordID map[int]transcript.StepMetadata
+	transcriptPath   string
+	sessionName      string
+	summary          *transcript.SessionSummary
+	stepByRecordID   map[int]transcript.StepMetadata
+	compactEstimates map[int]int
 
 	fullPath       string
 	hasFull        bool

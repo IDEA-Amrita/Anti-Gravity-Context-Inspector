@@ -47,12 +47,12 @@ func (m Model) renderHeader() string {
 		liveBadge = fmt.Sprintf(" | [%s +%d%s%s]", state, m.newRecordsCount, follow, refTime)
 	}
 	text := fmt.Sprintf(
-		"AGCI | %s | Est: %d tok | ObsCtx: %s | Steps: %d | Trunc: %d%s",
+		"AGCI | %s | Est: %d tok | ObsCtx: %s | Steps: %d | Provisional: %d%s",
 		m.sessionName,
 		m.summary.TotalEstimated,
 		obs,
 		m.summary.TotalSteps,
-		m.summary.TruncatedStepCount,
+		m.summary.TruncatedStepCount-len(m.compactEstimates),
 		liveBadge,
 	)
 	if m.width > 0 && len(text) > m.width {
@@ -144,8 +144,14 @@ func (m Model) renderInspectorPane(width, height int) string {
 
 	fmt.Fprintf(&b, "  rec:%d step:%d cat:%s%s%s\n",
 		step.RecordID, step.StepIndex, step.Category, aggInfo, modeBadges)
-	fmt.Fprintf(&b, "time:%s  est:%d tok  origin:%s  hoff:%d\n",
-		SanitizeTerminalText(step.CreatedAt), step.EstimatedTokens, origin, m.inspectorHOffset)
+	estimateLabel := ""
+	if _, recovered := m.compactEstimates[step.RecordID]; len(step.TruncatedFields) > 0 && !recovered {
+		estimateLabel = " (provisional)"
+	}
+	fmt.Fprintf(&b, "est:%d tok%s  origin:%s  hoff:%d\n",
+		step.EstimatedTokens, estimateLabel, origin, m.inspectorHOffset)
+	fmt.Fprintf(&b, "%s: %d est tok  time:%s\n", step.Category,
+		m.summary.TokensByCategory[step.Category], SanitizeTerminalText(step.CreatedAt))
 
 	if step.InputTokens > 0 || step.CacheReadTokens > 0 || step.OutputTokens > 0 {
 		fmt.Fprintf(&b, "obs(turn): in=%d cache=%d out=%d\n",
