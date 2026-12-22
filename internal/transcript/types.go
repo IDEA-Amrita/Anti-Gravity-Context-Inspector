@@ -1,5 +1,7 @@
 package transcript
 
+import "sync"
+
 // Category classifies each transcript step or segment for visual dot-matrix
 // rendering and token budget accounting.
 type Category string
@@ -23,6 +25,7 @@ type ByteSpan struct {
 // FullIndex maps both step_index (preserving duplicates) and 0-based RecordID
 // to ByteSpans in transcript_full.jsonl.
 type FullIndex struct {
+	mu         sync.RWMutex
 	ByStep     map[int][]ByteSpan
 	ByRecordID map[int]ByteSpan
 }

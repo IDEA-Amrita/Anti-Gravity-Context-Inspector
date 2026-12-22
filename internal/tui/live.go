@@ -13,7 +13,8 @@ import (
 
 // WatcherEventMsg wraps an incremental UpdateEvent from internal/watcher.
 type WatcherEventMsg struct {
-	Event watcher.UpdateEvent
+	Event  watcher.UpdateEvent
+	source <-chan watcher.UpdateEvent
 }
 
 func (m *Model) startWatcher() tea.Cmd {
@@ -34,8 +35,12 @@ func (m *Model) startWatcher() tea.Cmd {
 	m.watcherCancel = cancel
 	m.watcherCh = ch
 	m.watcherActive = true
-
-	go w.Run(ctx, ch)
+	m.fullIndex = nil
+	m.fullIndexReady = false
+	go func() {
+		defer close(ch)
+		w.Run(ctx, ch)
+	}()
 	return waitForWatcherCmd(ch)
 }
 
@@ -54,7 +59,7 @@ func waitForWatcherCmd(ch <-chan watcher.UpdateEvent) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return WatcherEventMsg{Event: ev}
+		return WatcherEventMsg{Event: ev, source: ch}
 	}
 }
 
@@ -70,6 +75,7 @@ func manualRefreshCmd(transcriptPath, fullPath string, offset int64, nextID int)
 		if !changed {
 			ev = watcher.UpdateEvent{At: time.Now()}
 		}
+		ev.FullReset = ev.HasFullUpdate
 		return WatcherEventMsg{Event: ev}
 	}
 }
@@ -82,6 +88,8 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 	}
 
 	if ev.Reset && ev.ResetSummary != nil {
+		m.cancelSearch()
+		m.searchMatches = nil
 		m.summary = ev.ResetSummary
 		m.stepByRecordID = make(map[int]transcript.StepMetadata, len(m.summary.Steps))
 		for _, s := range m.summary.Steps {
@@ -100,6 +108,7 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 	}
 
 	if ev.HasFullUpdate {
+		m.fullPath, m.hasFull = transcript.ResolveCompanionFullPath(m.transcriptPath)
 		if ev.FullReset || m.fullIndex == nil {
 			m.fullIndex = &transcript.FullIndex{
 				ByStep:     make(map[int][]transcript.ByteSpan),
@@ -108,10 +117,13 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 		}
 		m.mergeFullDeltas(ev.FullDeltas)
 		m.fullIndexReady = true
-		m.hasFull = true
+
 	}
 
 	if len(ev.Appended) == 0 {
+		if ev.HasFullUpdate && m.selectedRecordID >= 0 && len(m.stepByRecordID[m.selectedRecordID].TruncatedFields) > 0 {
+			return m.triggerPayloadLoad()
+		}
 		return nil
 	}
 
@@ -165,7 +177,6 @@ func (m *Model) mergeFullDeltas(deltas []watcher.FullSpanDelta) {
 		}
 	}
 	for _, d := range deltas {
-		m.fullIndex.ByStep[d.StepIndex] = append(m.fullIndex.ByStep[d.StepIndex], d.Span)
-		m.fullIndex.ByRecordID[d.RecordID] = d.Span
+		m.fullIndex.AddSpan(d.StepIndex, d.RecordID, d.Span)
 	}
 }

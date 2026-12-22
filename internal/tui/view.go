@@ -206,7 +206,7 @@ func (m Model) renderHelpOverlay() string {
   hjkl / Arrows   Move cursor in Matrix (or scroll Inspector when focused)
   Tab             Switch focus between Token Matrix and Payload Inspector
   Enter           Cycle underlying records in an aggregated cell
-  /               Search transcript records (step, type, category, tool, model)
+  /               Search record metadata and payload text
   n / N           Jump to next / previous search match
   f               Cycle category filter
   + / -           Adjust tokens-per-cell resolution

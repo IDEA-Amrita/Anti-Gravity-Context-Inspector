@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -227,30 +228,60 @@ func (m *Model) adjustResolution(delta int) tea.Cmd {
 	return nil
 }
 
+type searchFinishedMsg struct {
+	seq        uint64
+	matches    []int
+	incomplete bool
+}
+
+func (m *Model) cancelSearch() {
+	if m.searchCancel != nil {
+		m.searchCancel()
+		m.searchCancel = nil
+	}
+	m.searchSeq++
+}
+
 func (m *Model) executeSearch(query string) tea.Cmd {
+	m.cancelSearch()
 	m.searchQuery = strings.TrimSpace(query)
 	m.searchMatches = nil
 	m.searchMatchPos = 0
-
 	if m.searchQuery == "" {
 		m.statusMsg = "Search cleared"
 		return nil
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	m.searchCancel = cancel
+	m.statusMsg = "Searching transcript..."
+	seq := m.searchSeq
 	q := strings.ToLower(m.searchQuery)
-	for _, s := range m.filteredSteps() {
-		hay := strings.ToLower(fmt.Sprintf("%d %s %s %s %s %s",
-			s.StepIndex, s.Type, s.Category, s.Model, s.Source, strings.Join(s.ToolNames, " ")))
-		if strings.Contains(hay, q) {
-			m.searchMatches = append(m.searchMatches, s.RecordID)
+	steps := append([]transcript.StepMetadata(nil), m.filteredSteps()...)
+	compact, full, hasFull := m.transcriptPath, m.fullPath, m.hasFull
+	idx := m.fullIndex
+	return func() tea.Msg {
+		result := searchFinishedMsg{seq: seq}
+		indexed := idx != nil
+		for _, step := range steps {
+			if ctx.Err() != nil {
+				return nil
+			}
+			if len(step.TruncatedFields) > 0 && hasFull && !indexed {
+				idx, _ = transcript.BuildFullIndex(full)
+				indexed = true
+			}
+			raw, fromFull, _, err := transcript.LoadStepPayloadWithFullIndex(compact, full, hasFull, idx, step)
+			if err != nil || (len(step.TruncatedFields) > 0 && !fromFull) {
+				result.incomplete = true
+			}
+			metadata := fmt.Sprintf("%d %s %s %s %s %s", step.StepIndex, step.Type, step.Category, step.Model, step.Source, strings.Join(step.ToolNames, " "))
+			if strings.Contains(strings.ToLower(metadata), q) || strings.Contains(strings.ToLower(string(raw)), q) {
+				result.matches = append(result.matches, step.RecordID)
+			}
 		}
+		return result
 	}
-
-	if len(m.searchMatches) == 0 {
-		m.statusMsg = fmt.Sprintf("No matches for %q", m.searchQuery)
-		return nil
-	}
-	return m.jumpToSearchMatch(0)
 }
 
 func (m *Model) jumpToSearchMatch(delta int) tea.Cmd {

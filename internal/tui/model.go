@@ -46,16 +46,12 @@ const (
 	ModeHelp
 )
 
-// FullIndexLoadedMsg is sent when background indexing of transcript_full.jsonl completes.
-type FullIndexLoadedMsg struct {
-	Index *transcript.FullIndex
-	Err   error
-}
-
 // PayloadLoadedMsg carries an asynchronously loaded raw JSON payload.
 // Seq is compared against Model.payloadSeq to discard stale responses.
 type PayloadLoadedMsg struct {
 	Seq              uint64
+	Raw              string
+	Index            *transcript.FullIndex
 	RecordID         int
 	SanitizedRaw     string
 	FromFull         bool
@@ -89,6 +85,8 @@ type Model struct {
 	focus          FocusPane
 	mode           InputMode
 
+	searchCancel   context.CancelFunc
+	searchSeq      uint64
 	searchInput    string
 	searchQuery    string
 	searchMatches  []int // matching RecordIDs
@@ -99,6 +97,7 @@ type Model struct {
 	inspectorLoading          bool
 	inspectorErr              error
 	inspectorPlainRaw         string
+	inspectorCopyRaw          string
 	inspectorRawLines         []string
 	inspectorFromFull         bool
 	inspectorFallback         string

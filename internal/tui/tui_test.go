@@ -136,7 +136,9 @@ func TestSearchFilterResizeAndResolutionPreservesSelection(t *testing.T) {
 		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
 		m = next.(Model)
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, search := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	next, _ = m.Update(search())
 	m = next.(Model)
 
 	if len(m.searchMatches) == 0 {
@@ -329,5 +331,54 @@ func TestSanitizeAndInspectorToggles(t *testing.T) {
 	m = next.(Model)
 	if !m.rawJSONMode || !strings.Contains(m.View(), "[RAW]") {
 		t.Fatalf("expected [RAW] badge after 'J'")
+	}
+}
+
+func TestSearchFullPayloadWithPartialTail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "transcript.jsonl")
+	full := filepath.Join(dir, "transcript_full.jsonl")
+	compactJSON := "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"preview\",\"truncated_fields\":[\"content\"]}\n"
+	fullJSON := "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"unique fixture text\"}\n{\"step_index\":"
+	if err := os.WriteFile(path, []byte(compactJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(fullJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := transcript.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(path, summary)
+	msg := m.executeSearch("unique fixture text")().(searchFinishedMsg)
+	if len(msg.matches) != 1 || msg.incomplete {
+		t.Fatalf("full-only search result: %+v", msg)
+	}
+	payload := m.triggerPayloadLoad()().(PayloadLoadedMsg)
+	if !payload.FromFull || !strings.Contains(payload.Raw, "unique fixture text") {
+		t.Fatalf("expected the indexed full payload, got %+v", payload)
+	}
+}
+
+func TestCopySourceSurvivesInspectorDisplayCap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	raw := "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"content\":\"" +
+		strings.Repeat("a", maxInspectorDisplayBytes) + "tail marker\"}\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := transcript.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(path, summary)
+	next, _ := m.Update(m.triggerPayloadLoad()())
+	loaded := next.(Model)
+	if !loaded.inspectorDisplayTruncated || strings.Contains(loaded.inspectorPlainRaw, "tail marker") {
+		t.Fatal("expected the renderer to cap the displayed payload")
+	}
+	if strings.TrimSpace(loaded.inspectorCopyRaw) != strings.TrimSpace(raw) {
+		t.Fatal("clipboard source differs from the full record")
 	}
 }

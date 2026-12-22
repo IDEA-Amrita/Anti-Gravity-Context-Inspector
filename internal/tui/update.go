@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -14,9 +15,6 @@ func (m Model) Init() tea.Cmd {
 	}
 
 	var cmds []tea.Cmd
-	if m.hasFull {
-		cmds = append(cmds, buildFullIndexCmd(m.fullPath))
-	}
 	if m.selectedRecordID >= 0 {
 		step := m.stepByRecordID[m.selectedRecordID]
 		cmds = append(cmds, loadPayloadCmd(
@@ -65,6 +63,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		opened := NewModelWithOptions(msg.Info.TranscriptPath, msg.Summary, m.opts)
 		opened.hasPicker = true
+		opened.payloadSeq = m.payloadSeq + 1
+		opened.searchSeq = m.searchSeq + 1
 		opened.width = m.width
 		opened.height = m.height
 		_, rightW, bodyH := opened.layoutDimensions()
@@ -80,30 +80,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case WatcherEventMsg:
+		if m.screen != ScreenInspector || (msg.source != nil && msg.source != m.watcherCh) {
+			return m, nil
+		}
 		var cmds []tea.Cmd
 		if !m.livePaused {
 			if cmd := m.applyWatcherEvent(msg.Event); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
-		if m.watcherActive && m.watcherCh != nil && !m.livePaused {
+		if msg.source != nil && m.watcherActive && m.watcherCh != nil && !m.livePaused {
 			cmds = append(cmds, waitForWatcherCmd(m.watcherCh))
 		}
 		return m, tea.Batch(cmds...)
 
-	case FullIndexLoadedMsg:
-		if msg.Err == nil {
-			m.fullIndex = msg.Index
-			m.fullIndexReady = true
+	case searchFinishedMsg:
+		if msg.seq != m.searchSeq || m.screen != ScreenInspector {
+			return m, nil
 		}
-		return m, nil
+		m.searchMatches = msg.matches
+		if len(msg.matches) == 0 {
+			m.statusMsg = fmt.Sprintf("No matches for %q", m.searchQuery)
+			if msg.incomplete {
+				m.statusMsg += " (some payloads unavailable)"
+			}
+			return m, nil
+		}
+		cmd := m.jumpToSearchMatch(0)
+		if msg.incomplete {
+			m.statusMsg += " (some payloads unavailable)"
+		}
+		return m, cmd
 
 	case PayloadLoadedMsg:
 		// Discard stale asynchronous responses from earlier selections.
-		if msg.Seq != m.payloadSeq || msg.RecordID != m.selectedRecordID {
+		if m.screen != ScreenInspector || msg.Seq != m.payloadSeq || msg.RecordID != m.selectedRecordID {
 			return m, nil
 		}
 		m.inspectorLoading = false
+		if !m.watcherActive && msg.Index != nil {
+			m.fullIndex = msg.Index
+			m.fullIndexReady = true
+		}
+		m.inspectorCopyRaw = msg.Raw
 		m.inspectorErr = msg.Err
 		m.inspectorFromFull = msg.FromFull
 		m.inspectorFallback = msg.FallbackReason
@@ -138,6 +157,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	if key == "ctrl+c" {
 		m.stopWatcher()
+		m.cancelSearch()
 		return m, tea.Quit
 	}
 
@@ -160,7 +180,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		case "backspace":
 			if len(m.searchInput) > 0 {
-				m.searchInput = m.searchInput[:len(m.searchInput)-1]
+				_, size := utf8.DecodeLastRuneInString(m.searchInput)
+				m.searchInput = m.searchInput[:len(m.searchInput)-size]
 			}
 		default:
 			if len(msg.Runes) > 0 {
@@ -173,11 +194,15 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key {
 	case "q":
 		m.stopWatcher()
+		m.cancelSearch()
 		return m, tea.Quit
 	case "s":
 		if m.hasPicker {
 			m.stopWatcher()
 			picker := NewPickerModel(m.opts)
+			m.cancelSearch()
+			picker.payloadSeq = m.payloadSeq + 1
+			picker.searchSeq = m.searchSeq + 1
 			picker.width = m.width
 			picker.height = m.height
 			return picker, picker.Init()
@@ -204,6 +229,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "r":
+		if m.watcherActive {
+			return m, nil
+		}
 		m.statusMsg = "Refreshing transcript..."
 		return m, manualRefreshCmd(m.transcriptPath, m.fullPath, m.summary.ParsedBytes, m.summary.TotalSteps)
 	case "w":
@@ -228,11 +256,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "y":
-		if m.inspectorPlainRaw == "" {
+		if m.inspectorLoading {
+			m.statusMsg = "Payload is still loading"
+			return m, nil
+		}
+		if step, ok := m.stepByRecordID[m.selectedRecordID]; ok && len(step.TruncatedFields) > 0 && !m.inspectorFromFull {
+			m.statusMsg = "Full payload unavailable"
+			return m, nil
+		}
+		if m.inspectorCopyRaw == "" {
 			m.statusMsg = "Nothing to copy"
 			return m, nil
 		}
-		msg, err := copyToLocalClipboard(m.inspectorPlainRaw)
+		msg, err := copyToLocalClipboard(m.inspectorCopyRaw)
 		if err != nil {
 			m.statusMsg = err.Error()
 		} else {
@@ -250,6 +286,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "/":
+		m.cancelSearch()
 		m.mode = ModeSearch
 		m.searchInput = ""
 		return m, nil
@@ -258,7 +295,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "N":
 		return m, m.jumpToSearchMatch(-1)
 	case "f":
-		return m, m.cycleFilter()
+		cmd := m.cycleFilter()
+		if m.searchQuery != "" {
+			return m, tea.Batch(cmd, m.executeSearch(m.searchQuery))
+		}
+		return m, cmd
 	case "+", "=":
 		return m, m.adjustResolution(1)
 	case "-", "_":

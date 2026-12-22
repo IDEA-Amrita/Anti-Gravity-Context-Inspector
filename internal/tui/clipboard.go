@@ -15,6 +15,7 @@ func copyToLocalClipboard(text string) (string, error) {
 	}
 	candidates := []candidate{
 		{bin: "clip.exe"},
+		{bin: "pbcopy"},
 		{bin: "wl-copy"},
 		{bin: "xclip", args: []string{"-selection", "clipboard"}},
 		{bin: "xsel", args: []string{"--clipboard", "--input"}},
@@ -32,5 +33,5 @@ func copyToLocalClipboard(text string) (string, error) {
 		}
 	}
 
-	return "", fmt.Errorf("no local clipboard tool available (tried clip.exe, wl-copy, xclip, xsel)")
+	return "", fmt.Errorf("no local clipboard tool available (tried clip.exe, pbcopy, wl-copy, xclip, xsel)")
 }

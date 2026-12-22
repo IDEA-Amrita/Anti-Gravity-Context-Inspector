@@ -70,7 +70,7 @@ agci inspect --transcript evidence/E03-large/transcript.jsonl --step 7
 | `h/j/k/l` or Arrows | Move cursor in Matrix, or scroll Inspector (vertical + horizontal) when focused |
 | `Tab` | Switch focus between Token Matrix and Payload Inspector |
 | `Enter` | Cycle through underlying records inside an aggregated cell |
-| `/` | Search transcript records (`step_index`, `type`, `category`, `model`, `tool_names`) |
+| `/` | Search record metadata and payload text in the active filter |
 | `n` / `N` | Jump to next / previous search match |
 | `f` | Cycle category filter |
 | `+` / `-` | Increase / decrease matrix resolution (tokens per cell) |
@@ -111,10 +111,9 @@ Full benchmark methodology and tables are in [docs/BENCHMARKS.md](docs/BENCHMARK
 - Inspector display is capped at `64 KiB` per record for terminal responsiveness.
 - `bytes / 4` is an approximation for payload size; `output_tokens` inclusion of `thinking` tokens is model-dependent.
 - Live monitoring uses bounded `300 ms` polling for WSL `/mnt/c` filesystem reliability.
-- Search indexes `StepMetadata` fields rather than full-text scanning lazy-loaded JSON on disk.
+- Search reports incomplete coverage when a payload is unavailable.
 
 ## Future Roadmap
 
-- Full-text search across `transcript_full.jsonl`
 - Configurable color themes and exportable session summary reports
 - Native Linux/macOS runtime verification in CI

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -11,16 +12,6 @@ import (
 )
 
 const maxInspectorDisplayBytes = 64 * 1024
-
-func buildFullIndexCmd(fullPath string) tea.Cmd {
-	return func() tea.Msg {
-		idx, err := transcript.BuildFullIndex(fullPath)
-		return FullIndexLoadedMsg{
-			Index: idx,
-			Err:   err,
-		}
-	}
-}
 
 func loadPayloadCmd(
 	seq uint64,
@@ -31,9 +22,8 @@ func loadPayloadCmd(
 ) tea.Cmd {
 	return func() tea.Msg {
 		idx := fullIndex
-		// If background indexing hasn't finished yet and this step is truncated,
-		// build the index on-demand for this request.
-		if len(step.TruncatedFields) > 0 && hasFull && !fullIndexReady && idx == nil {
+		// Index the companion only when a truncated record needs it.
+		if len(step.TruncatedFields) > 0 && hasFull && !fullIndexReady {
 			built, err := transcript.BuildFullIndex(fullPath)
 			if err == nil {
 				idx = built
@@ -54,7 +44,11 @@ func loadPayloadCmd(
 		sanitized := SanitizeTerminalText(string(raw))
 		displayTrunc := false
 		if len(sanitized) > maxInspectorDisplayBytes {
-			sanitized = sanitized[:maxInspectorDisplayBytes] + "\n... [display bounded at 64 KiB for UI responsiveness]"
+			end := maxInspectorDisplayBytes
+			for !utf8.RuneStart(sanitized[end]) {
+				end--
+			}
+			sanitized = sanitized[:end] + "\n... [display bounded at 64 KiB for UI responsiveness]"
 			displayTrunc = true
 		}
 
@@ -62,6 +56,8 @@ func loadPayloadCmd(
 			Seq:              seq,
 			RecordID:         step.RecordID,
 			SanitizedRaw:     sanitized,
+			Raw:              string(raw),
+			Index:            idx,
 			FromFull:         fromFull,
 			FallbackReason:   SanitizeTerminalText(fallback),
 			DisplayTruncated: displayTrunc,
@@ -94,6 +90,7 @@ func (m *Model) triggerPayloadLoad() tea.Cmd {
 
 	m.payloadSeq++
 	m.inspectorLoading = true
+	m.inspectorCopyRaw = ""
 	m.inspectorErr = nil
 	m.inspectorHOffset = 0
 	m.inspectorVP.GotoTop()

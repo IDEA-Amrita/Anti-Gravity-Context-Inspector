@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -32,8 +33,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		printUsage(stderr)
-		return fmt.Errorf("missing subcommand")
+		return runLegacy(args, stdout, stderr)
 	}
 
 	subcmd := args[0]
@@ -55,14 +55,50 @@ func run(args []string, stdout, stderr io.Writer) error {
 		printUsage(stdout)
 		return nil
 	default:
+		if len(args[0]) > 0 && args[0][0] == '-' {
+			return runLegacy(args, stdout, stderr)
+		}
 		printUsage(stderr)
 		return fmt.Errorf("unknown subcommand %q", subcmd)
 	}
 }
 
+func runLegacy(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("agci", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	file := flags.String("file", "", "select an exact compact transcript")
+	id := flags.String("session", "", "select an exact conversation ID")
+	check := flags.Bool("check", false, "print the selected compact transcript path")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	invalid := false
+	flags.Visit(func(f *flag.Flag) {
+		if (f.Name == "file" || f.Name == "session") && f.Value.String() == "" {
+			invalid = true
+		}
+	})
+	if invalid {
+		return fmt.Errorf("-file and -session require a non-empty value")
+	}
+	paths, err := session.Select(context.Background(), session.Options{File: *file, ID: *id})
+	if err != nil {
+		return err
+	}
+	if *check {
+		_, err = fmt.Fprintln(stdout, paths.Compact)
+		return err
+	}
+	return runTUI([]string{"--transcript", paths.Compact})
+}
+
 func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "AGCI (Anti-Gravity Context Inspector)")
 	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  agci [-file PATH | -session ID] [-check]")
 	fmt.Fprintln(w, "  agci summary  --transcript <path>")
 	fmt.Fprintln(w, "  agci matrix   --transcript <path> [--width 40] [--tokens-per-cell 0]")
 	fmt.Fprintln(w, "  agci inspect  --transcript <path> --step <step_index>")
@@ -294,6 +330,15 @@ func runTUI(args []string) error {
 		opts.LogRoots = []string{*logRoot}
 	}
 
+	selectors := 0
+	for _, selected := range []bool{*path != "", *latest, *sessID != ""} {
+		if selected {
+			selectors++
+		}
+	}
+	if selectors > 1 || fs.NArg() != 0 {
+		return fmt.Errorf("choose one transcript selector")
+	}
 	var m tui.Model
 	switch {
 	case *path != "":

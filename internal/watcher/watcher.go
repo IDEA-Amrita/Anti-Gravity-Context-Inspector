@@ -8,19 +8,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"syscall"
 	"time"
 
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/transcript"
 )
 
 const defaultPollInterval = 300 * time.Millisecond
-
-type fileID struct {
-	dev   uint64
-	ino   uint64
-	valid bool
-}
 
 // Watcher performs read-only, incremental monitoring of an active Antigravity
 // transcript.jsonl file and its optional companion transcript_full.jsonl.
@@ -31,10 +24,10 @@ type Watcher struct {
 
 	offset       int64
 	nextRecordID int
-	txID         fileID
+	txInfo       os.FileInfo
 
 	fullOffset  int64
-	fullID      fileID
+	fullInfo    os.FileInfo
 	fullNextRec int
 }
 
@@ -51,10 +44,7 @@ func New(cfg Config) *Watcher {
 		}
 	}
 
-	var txID fileID
-	if info, err := os.Stat(cfg.TranscriptPath); err == nil {
-		txID = extractFileID(info)
-	}
+	txInfo, _ := statOpenFile(cfg.TranscriptPath)
 
 	return &Watcher{
 		transcriptPath: cfg.TranscriptPath,
@@ -62,7 +52,7 @@ func New(cfg Config) *Watcher {
 		interval:       interval,
 		offset:         cfg.InitialOffset,
 		nextRecordID:   cfg.InitialNextID,
-		txID:           txID,
+		txInfo:         txInfo,
 	}
 }
 
@@ -97,14 +87,13 @@ func (w *Watcher) PollOnce() (UpdateEvent, bool) {
 	now := time.Now()
 	ev := UpdateEvent{At: now}
 
-	info, err := os.Stat(w.transcriptPath)
+	info, err := statOpenFile(w.transcriptPath)
 	if err != nil {
 		ev.Err = fmt.Errorf("stat transcript: %w", err)
 		return ev, true
 	}
 
-	curID := extractFileID(info)
-	replaced := w.txID.valid && curID.valid && (curID.dev != w.txID.dev || curID.ino != w.txID.ino)
+	replaced := w.txInfo != nil && !os.SameFile(w.txInfo, info)
 	truncated := info.Size() < w.offset
 
 	if replaced || truncated {
@@ -115,9 +104,9 @@ func (w *Watcher) PollOnce() (UpdateEvent, bool) {
 		}
 		w.offset = summary.ParsedBytes
 		w.nextRecordID = summary.TotalSteps
-		w.txID = curID
+		w.txInfo = info
 		w.fullOffset = 0
-		w.fullID = fileID{}
+		w.fullInfo = nil
 		w.fullNextRec = 0
 
 		deltas, _ := w.pollFullTranscript()
@@ -129,8 +118,8 @@ func (w *Watcher) PollOnce() (UpdateEvent, bool) {
 		return ev, true
 	}
 
-	if !w.txID.valid {
-		w.txID = curID
+	if w.txInfo == nil {
+		w.txInfo = info
 	}
 
 	if info.Size() > w.offset {
@@ -213,13 +202,12 @@ func (w *Watcher) pollFullTranscript() (deltas []FullSpanDelta, fullReset bool) 
 		}
 	}
 
-	info, err := os.Stat(w.fullPath)
+	info, err := statOpenFile(w.fullPath)
 	if err != nil || info.IsDir() {
 		return nil, false
 	}
 
-	curID := extractFileID(info)
-	replaced := w.fullID.valid && curID.valid && (curID.dev != w.fullID.dev || curID.ino != w.fullID.ino)
+	replaced := w.fullInfo != nil && !os.SameFile(w.fullInfo, info)
 	truncated := info.Size() < w.fullOffset
 
 	if replaced || truncated {
@@ -227,7 +215,7 @@ func (w *Watcher) pollFullTranscript() (deltas []FullSpanDelta, fullReset bool) 
 		w.fullNextRec = 0
 		fullReset = true
 	}
-	w.fullID = curID
+	w.fullInfo = info
 
 	if info.Size() <= w.fullOffset {
 		return nil, fullReset
@@ -281,16 +269,13 @@ func (w *Watcher) pollFullTranscript() (deltas []FullSpanDelta, fullReset bool) 
 	return deltas, fullReset
 }
 
-func extractFileID(info os.FileInfo) fileID {
-	if info == nil {
-		return fileID{}
+// Stat the open handle so Windows captures the identity of this file even
+// if another process replaces the path before the next poll.
+func statOpenFile(path string) (os.FileInfo, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
-		return fileID{
-			dev:   uint64(st.Dev),
-			ino:   uint64(st.Ino),
-			valid: true,
-		}
-	}
-	return fileID{}
+	defer f.Close()
+	return f.Stat()
 }

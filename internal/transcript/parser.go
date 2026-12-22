@@ -256,6 +256,9 @@ func BuildStepSpanIndex(fullPath string) (map[int]ByteSpan, error) {
 					StepIndex int `json:"step_index"`
 				}
 				if jsonErr := json.Unmarshal(trimmed, &header); jsonErr != nil {
+					if err == io.EOF && line[len(line)-1] != '\n' {
+						break
+					}
 					return nil, fmt.Errorf("index line at offset %d: %w", offset, jsonErr)
 				}
 				index[header.StepIndex] = ByteSpan{
@@ -303,6 +306,9 @@ func BuildFullIndex(fullPath string) (*FullIndex, error) {
 					StepIndex int `json:"step_index"`
 				}
 				if jsonErr := json.Unmarshal(trimmed, &header); jsonErr != nil {
+					if err == io.EOF && line[len(line)-1] != '\n' {
+						break
+					}
 					return nil, fmt.Errorf("index line at offset %d: %w", offset, jsonErr)
 				}
 				span := ByteSpan{Offset: offset, Length: lineLen}
@@ -323,6 +329,14 @@ func BuildFullIndex(fullPath string) (*FullIndex, error) {
 	return idx, nil
 }
 
+// AddSpan records a live full-log index entry.
+func (i *FullIndex) AddSpan(step, record int, span ByteSpan) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.ByStep[step] = append(i.ByStep[step], span)
+	i.ByRecordID[record] = span
+}
+
 // LoadStepPayloadWithFullIndex resolves a step's payload using FullIndex,
 // handling duplicate step_index values by falling back to RecordID order and
 // emitting an explicit ambiguity warning.
@@ -340,9 +354,17 @@ func LoadStepPayloadWithFullIndex(transcriptPath, fullPath string, hasFull bool,
 		return raw, false, "full transcript index unavailable; showing compact record", rerr
 	}
 
+	idx.mu.RLock()
 	spans := idx.ByStep[step.StepIndex]
-	if len(spans) == 1 {
-		raw, rerr := LoadRawPayload(fullPath, spans[0])
+	count := len(spans)
+	var first ByteSpan
+	if count == 1 {
+		first = spans[0]
+	}
+	recSpan, hasRecord := idx.ByRecordID[step.RecordID]
+	idx.mu.RUnlock()
+	if count == 1 {
+		raw, rerr := LoadRawPayload(fullPath, first)
 		if rerr != nil {
 			rawCompact, cerr := LoadRawPayload(transcriptPath, step.Span)
 			return rawCompact, false, fmt.Sprintf("failed to load from transcript_full.jsonl (%v); showing compact record", rerr), cerr
@@ -350,20 +372,20 @@ func LoadStepPayloadWithFullIndex(transcriptPath, fullPath string, hasFull bool,
 		return raw, true, "", nil
 	}
 
-	if len(spans) > 1 {
-		if recSpan, ok := idx.ByRecordID[step.RecordID]; ok {
+	if count > 1 {
+		if hasRecord {
 			raw, rerr := LoadRawPayload(fullPath, recSpan)
 			if rerr == nil {
 				var check struct {
 					StepIndex int `json:"step_index"`
 				}
 				if json.Unmarshal(raw, &check) == nil && check.StepIndex == step.StepIndex {
-					return raw, true, fmt.Sprintf("uncertain match: duplicate step_index %d (%d matches in full transcript); matched by record order", step.StepIndex, len(spans)), nil
+					return raw, true, fmt.Sprintf("uncertain match: duplicate step_index %d (%d matches in full transcript); matched by record order", step.StepIndex, count), nil
 				}
 			}
 		}
 		rawCompact, cerr := LoadRawPayload(transcriptPath, step.Span)
-		return rawCompact, false, fmt.Sprintf("ambiguous duplicate step_index %d (%d matches in full transcript); showing compact record", step.StepIndex, len(spans)), cerr
+		return rawCompact, false, fmt.Sprintf("ambiguous duplicate step_index %d (%d matches in full transcript); showing compact record", step.StepIndex, count), cerr
 	}
 
 	raw, rerr := LoadRawPayload(transcriptPath, step.Span)
