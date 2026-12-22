@@ -8,12 +8,24 @@
 /agci
 /bin/
 /dist/
+dist/
+*.tar.gz
+SHA256SUMS
 
 # Coverage
 coverage.*
 
-# Editor / OS
+# Editor & OS files
 .DS_Store
 Thumbs.db
+*.swp
+*.swo
 .vscode/
 .idea/
+
+# Private Antigravity logs & secrets (never commit user transcripts or credentials)
+.gemini/
+*.env
+.env*
+*transcript*.jsonl
+!evidence/**/transcript*.jsonl

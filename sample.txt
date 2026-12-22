@@ -1,0 +1,5 @@
+1. Synthetic record alpha for schema verification.
+2. Synthetic record beta representing a nested payload entry.
+3. Synthetic record gamma tracking sequential line ordering.
+4. Synthetic record delta simulating a log event marker.
+5. Synthetic record epsilon concluding the test fixture.
