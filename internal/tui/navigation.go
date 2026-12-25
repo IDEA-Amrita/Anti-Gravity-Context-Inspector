@@ -22,38 +22,53 @@ var filterCycle = []transcript.Category{
 	transcript.CategoryOther,
 }
 
-func (m *Model) layoutDimensions() (leftW, rightW, bodyH int) {
-	w := m.width
-	if w < 24 {
-		w = 24
+type paneLayout struct {
+	matrixWidth, matrixHeight       int
+	inspectorWidth, inspectorHeight int
+	stacked                         bool
+}
+
+func (m Model) layout() paneLayout {
+	bodyHeight := max(0, m.height-2)
+	if m.width >= 72 {
+		matrixWidth := m.width * 42 / 100
+		return paneLayout{matrixWidth, bodyHeight, m.width - matrixWidth, bodyHeight, false}
 	}
-	h := m.height
-	if h < 10 {
-		h = 10
+
+	if bodyHeight < 10 {
+		if m.focus == FocusInspector {
+			return paneLayout{inspectorWidth: m.width, inspectorHeight: bodyHeight, stacked: true}
+		}
+		return paneLayout{matrixWidth: m.width, matrixHeight: bodyHeight, stacked: true}
 	}
-	bodyH = h - 4 // header + footer + borders
-	if bodyH < 4 {
-		bodyH = 4
+
+	matrixHeight := max(4, bodyHeight/3)
+	return paneLayout{m.width, matrixHeight, m.width, bodyHeight - matrixHeight, true}
+}
+
+func (p paneLayout) matrixRows() int {
+	// Two borders, a title, and a legend when there is room for one.
+	rows := p.matrixHeight - 3
+	if p.matrixHeight >= 5 {
+		rows--
 	}
-	leftW = (w * 42) / 100
-	if leftW < 16 {
-		leftW = 16
+	return max(0, rows)
+}
+
+func (p paneLayout) matrixPrefixWidth() int {
+	if p.matrixWidth >= 12 {
+		return 6
 	}
-	rightW = w - leftW
-	if rightW < 16 {
-		rightW = 16
-	}
-	return leftW, rightW, bodyH
+	return 0
 }
 
 func (m *Model) matrixGridCols() int {
-	leftW, _, _ := m.layoutDimensions()
-	// Account for border (2), padding (2), and row prefix "000 | " (6).
-	cols := leftW - 10
-	if cols < 4 {
-		cols = 4
+	layout := m.layout()
+	width := layout.matrixWidth
+	if width == 0 {
+		width = m.width
 	}
-	return cols
+	return max(1, width-2-layout.matrixPrefixWidth())
 }
 
 func (m *Model) filteredSteps() []transcript.StepMetadata {
@@ -100,11 +115,7 @@ func (m *Model) rebuildGrid() {
 }
 
 func (m *Model) ensureCursorVisible() {
-	_, _, bodyH := m.layoutDimensions()
-	vpRows := bodyH - 5 // title, scale, legend, borders
-	if vpRows < 1 {
-		vpRows = 1
-	}
+	vpRows := max(1, m.layout().matrixRows())
 	if m.cursorRow < m.matrixScrollRow {
 		m.matrixScrollRow = m.cursorRow
 	}

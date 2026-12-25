@@ -38,11 +38,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		_, rightW, bodyH := m.layoutDimensions()
-		m.inspectorVP.Width = maxInt(10, rightW-4)
-		m.inspectorVP.Height = maxInt(4, bodyH-6)
 		if m.screen == ScreenInspector {
 			m.rebuildGrid()
+			m.applyInspectorViewportContent()
 		} else {
 			m.ensurePickerVisible()
 		}
@@ -67,10 +65,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		opened.searchSeq = m.searchSeq + 1
 		opened.width = m.width
 		opened.height = m.height
-		_, rightW, bodyH := opened.layoutDimensions()
-		opened.inspectorVP.Width = maxInt(10, rightW-4)
-		opened.inspectorVP.Height = maxInt(4, bodyH-6)
 		opened.rebuildGrid()
+		opened.applyInspectorViewportContent()
 		return opened, opened.Init()
 
 	case startWatcherSignalMsg:
@@ -285,6 +281,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.focus = FocusMatrix
 		}
+		m.ensureCursorVisible()
+		m.applyInspectorViewportContent()
 		return m, nil
 	case "/":
 		m.cancelSearch()
@@ -351,43 +349,50 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
-	leftW, _, _ := m.layoutDimensions()
+	layout := m.layout()
+	if msg.Y < 1 || msg.Y >= m.height-1 || msg.X < 0 || msg.X >= m.width {
+		return m, nil
+	}
+
+	inMatrix := layout.matrixHeight > 0 && msg.X < layout.matrixWidth
+	if layout.stacked {
+		inMatrix = inMatrix && msg.Y <= layout.matrixHeight
+	}
 	switch msg.Button {
 	case tea.MouseButtonWheelUp:
-		if msg.X < leftW {
+		if inMatrix {
 			return m, m.moveCursor(-1, 0)
 		}
 		m.inspectorVP.LineUp(3)
-		return m, nil
 	case tea.MouseButtonWheelDown:
-		if msg.X < leftW {
+		if inMatrix {
 			return m, m.moveCursor(1, 0)
 		}
 		m.inspectorVP.LineDown(3)
-		return m, nil
 	case tea.MouseButtonLeft:
 		if msg.Action != tea.MouseActionPress {
 			return m, nil
 		}
-		if msg.X < leftW {
-			m.focus = FocusMatrix
-			// Matrix content starts at Y=3 (header=1, border=1, title=1) and X=7 (border=1, "000 | "=6).
-			row := m.matrixScrollRow + (msg.Y - 3)
-			col := msg.X - 7
-			if row >= 0 && col >= 0 {
-				if cell, ok := m.grid.CellAt(row, col); ok {
-					m.cursorRow = row
-					m.cursorCol = col
-					m.ensureCursorVisible()
-					if cell.PrimaryRecordID != m.selectedRecordID {
-						m.selectedRecordID = cell.PrimaryRecordID
-						m.cellRecordPos = 0
-						return m, m.triggerPayloadLoad()
-					}
-				}
-			}
-		} else {
+		if !inMatrix {
 			m.focus = FocusInspector
+			return m, nil
+		}
+		m.focus = FocusMatrix
+		// The grid follows the screen header, pane border, and matrix title.
+		visibleRow := msg.Y - 3
+		col := msg.X - 1 - layout.matrixPrefixWidth()
+		if visibleRow < 0 || visibleRow >= layout.matrixRows() || col < 0 || col >= m.grid.Cols {
+			return m, nil
+		}
+		row := m.matrixScrollRow + visibleRow
+		if cell, ok := m.grid.CellAt(row, col); ok {
+			m.cursorRow, m.cursorCol = row, col
+			m.cellRecordPos = 0
+			m.ensureCursorVisible()
+			if cell.PrimaryRecordID != m.selectedRecordID {
+				m.selectedRecordID = cell.PrimaryRecordID
+				return m, m.triggerPayloadLoad()
+			}
 		}
 	}
 	return m, nil

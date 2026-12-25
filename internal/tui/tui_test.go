@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/session"
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/transcript"
@@ -454,5 +455,82 @@ func TestRecoveredEstimateRequiresAllTruncatedFields(t *testing.T) {
 		if _, ok := transcript.EstimateRecoveredStep(compact, []byte(payload)); ok {
 			t.Errorf("unexpected recovery for %s", payload)
 		}
+	}
+}
+
+func TestInspectorFitsAfterTerminalResize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transcript.jsonl")
+	record := fmt.Sprintf(`{"step_index":1,"type":"PLANNER_RESPONSE","content":%q}`, strings.Repeat("界🙂", 60)) + "\n"
+	if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := transcript.ParseFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(path, summary)
+	m.wordWrap = true
+	next, _ := m.Update(m.triggerPayloadLoad()())
+	m = next.(Model)
+	for _, size := range []tea.WindowSizeMsg{{Width: 100, Height: 30}, {Width: 35, Height: 14}, {Width: 30, Height: 12}, {Width: 24, Height: 8}} {
+		next, _ := m.Update(size)
+		m = next.(Model)
+		if m.layout().inspectorHeight == 0 {
+			next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+			m = next.(Model)
+		}
+		m.inspectorVP.GotoBottom()
+		view := m.View()
+		if w, h := lipgloss.Size(view); w > size.Width || h > size.Height {
+			t.Fatalf("view is %dx%d in a %dx%d terminal:\n%s", w, h, size.Width, size.Height, view)
+		}
+		if m.selectedRecordID != 0 || !strings.Contains(view, "PAYLOAD INSPECTOR") || !strings.Contains(view, "}") {
+			t.Fatalf("inspector selection or bottom of payload lost after resizing to %+v:\n%s", size, view)
+		}
+		for m.inspectorVP.YOffset > 0 && !strings.Contains(m.View(), "\u754c") {
+			m.inspectorVP.LineUp(1)
+		}
+		if !strings.Contains(m.View(), "\u754c") {
+			t.Fatalf("wide-character payload was lost after resizing to %+v", size)
+		}
+	}
+}
+
+func TestNavigateBeforeColdPayloadCompletes(t *testing.T) {
+	dir := t.TempDir()
+	compact := filepath.Join(dir, "transcript.jsonl")
+	full := filepath.Join(dir, "transcript_full.jsonl")
+	data := `{"step_index":0,"type":"PLANNER_RESPONSE","content":"a","truncated_fields":["content"]}` + "\n" +
+		`{"step_index":1,"type":"USER_INPUT","content":"second record"}` + "\n"
+	if err := os.WriteFile(compact, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(`{"step_index":0,"type":"PLANNER_RESPONSE","content":"cold full payload"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := transcript.ParseFile(compact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(compact, summary)
+	pending := m.triggerPayloadLoad()
+	next, current := m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = next.(Model)
+	if m.selectedRecordID != 1 || current == nil || !m.inspectorLoading {
+		t.Fatalf("navigation did not start the second load: selected=%d loading=%v", m.selectedRecordID, m.inspectorLoading)
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 32, Height: 12})
+	m = next.(Model)
+	next, _ = m.Update(current())
+	m = next.(Model)
+	late := pending().(PayloadLoadedMsg)
+	if !late.FromFull {
+		t.Fatal("expected the deferred request to read the full log")
+	}
+	next, _ = m.Update(late)
+	m = next.(Model)
+	if m.selectedRecordID != 1 || m.inspectorLoading || !strings.Contains(m.inspectorPlainRaw, "second record") ||
+		strings.Contains(m.inspectorPlainRaw, "cold full payload") {
+		t.Fatalf("deferred request overwrote the selected payload: %q", m.inspectorPlainRaw)
 	}
 }

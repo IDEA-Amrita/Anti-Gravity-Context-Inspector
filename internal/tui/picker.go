@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/session"
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/transcript"
@@ -171,9 +172,7 @@ func (m Model) renderPicker() string {
 				fullLabel = "full"
 			}
 			id := SanitizeTerminalText(s.ID)
-			if len(id) > 38 {
-				id = id[:35] + "..."
-			}
+			id = ansi.Truncate(id, 38, "...")
 			line := fmt.Sprintf("%s%-38s  %-19s  %9dB  %s",
 				prefix, id, s.ModTime.Format("2006-01-02 15:04:05"), s.SizeBytes, fullLabel)
 			if i == m.pickerCursor {

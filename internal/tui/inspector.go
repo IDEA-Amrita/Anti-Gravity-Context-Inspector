@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/transcript"
 )
@@ -102,6 +103,9 @@ func (m *Model) triggerPayloadLoad() tea.Cmd {
 	m.inspectorLoading = true
 	m.inspectorCopyRaw = ""
 	m.inspectorErr = nil
+	m.inspectorFromFull = false
+	m.inspectorFallback = ""
+	m.inspectorDisplayTruncated = false
 	m.inspectorHOffset = 0
 	m.inspectorVP.GotoTop()
 
@@ -117,109 +121,20 @@ func (m *Model) triggerPayloadLoad() tea.Cmd {
 }
 
 func (m *Model) applyInspectorViewportContent() {
-	if len(m.inspectorRawLines) == 0 {
-		m.inspectorVP.SetContent("")
-		return
-	}
+	layout := m.layout()
+	m.inspectorVP.Width = max(1, layout.inspectorWidth-2)
+	m.inspectorVP.Height = max(1, layout.inspectorHeight-2-len(m.inspectorDetails(layout.inspectorHeight)))
 
-	if m.wordWrap && m.inspectorVP.Width > 4 {
-		wrapped := make([]string, 0, len(m.inspectorRawLines))
+	lines := m.inspectorRawLines
+	if m.wordWrap || m.inspectorHOffset > 0 {
+		lines = make([]string, 0, len(m.inspectorRawLines))
 		for _, line := range m.inspectorRawLines {
-			wrapped = append(wrapped, wrapLine(line, m.inspectorVP.Width)...)
-		}
-		m.inspectorVP.SetContent(strings.Join(wrapped, "\n"))
-		return
-	}
-
-	if m.inspectorHOffset <= 0 {
-		m.inspectorVP.SetContent(strings.Join(m.inspectorRawLines, "\n"))
-		return
-	}
-
-	shifted := make([]string, len(m.inspectorRawLines))
-	for i, line := range m.inspectorRawLines {
-		shifted[i] = sliceVisibleRunes(line, m.inspectorHOffset)
-	}
-	m.inspectorVP.SetContent(strings.Join(shifted, "\n"))
-}
-
-func wrapLine(s string, width int) []string {
-	if width <= 0 || len(s) <= width {
-		return []string{s}
-	}
-	var out []string
-	var cur strings.Builder
-	vis := 0
-	inEsc := false
-	for i := 0; i < len(s); {
-		if s[i] == '\x1b' {
-			inEsc = true
-		}
-		if inEsc {
-			cur.WriteByte(s[i])
-			if (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') {
-				inEsc = false
-			}
-			i++
-			continue
-		}
-		r := rune(s[i])
-		size := 1
-		if r >= 0x80 {
-			for _, ru := range s[i:] {
-				r = ru
-				size = len(string(ru))
-				break
+			if m.wordWrap {
+				lines = append(lines, ansi.Hardwrap(line, m.inspectorVP.Width, true))
+			} else {
+				lines = append(lines, ansi.Cut(line, m.inspectorHOffset, m.inspectorHOffset+m.inspectorVP.Width))
 			}
 		}
-		if vis >= width {
-			out = append(out, cur.String())
-			cur.Reset()
-			vis = 0
-		}
-		cur.WriteRune(r)
-		vis++
-		i += size
 	}
-	out = append(out, cur.String())
-	return out
-}
-
-// sliceVisibleRunes skips offset visible characters while preserving ANSI escape sequences.
-func sliceVisibleRunes(s string, offset int) string {
-	if offset <= 0 {
-		return s
-	}
-	var out strings.Builder
-	visible := 0
-	inEsc := false
-	for i := 0; i < len(s); {
-		if s[i] == '\x1b' {
-			inEsc = true
-		}
-		if inEsc {
-			out.WriteByte(s[i])
-			if (s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') {
-				inEsc = false
-			}
-			i++
-			continue
-		}
-		// Advance by rune.
-		r := rune(s[i])
-		size := 1
-		if r >= 0x80 {
-			for _, ru := range s[i:] {
-				r = ru
-				size = len(string(ru))
-				break
-			}
-		}
-		if visible >= offset {
-			out.WriteRune(r)
-		}
-		visible++
-		i += size
-	}
-	return out.String()
+	m.inspectorVP.SetContent(strings.Join(lines, "\n"))
 }
