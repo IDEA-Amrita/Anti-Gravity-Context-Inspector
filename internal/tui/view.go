@@ -5,24 +5,50 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func (m Model) View() string {
+	if m.width <= 0 || m.height <= 0 {
+		return ""
+	}
 	if m.screen == ScreenPicker {
-		return m.renderPicker()
+		return fitTerminal(m.renderPicker(), m.width, m.height)
 	}
 	if m.mode == ModeHelp {
-		return m.renderHelpOverlay()
+		return fitTerminal(m.renderHelpOverlay(), m.width, m.height)
+	}
+	if m.width < 3 || m.height < 5 {
+		return fitTerminal("AGCI", m.width, m.height)
 	}
 
-	leftW, rightW, bodyH := m.layoutDimensions()
-	header := m.renderHeader()
-	leftPane := m.renderMatrixPane(leftW, bodyH)
-	rightPane := m.renderInspectorPane(rightW, bodyH)
-	body := lipgloss.JoinHorizontal(lipgloss.Top, leftPane, rightPane)
-	footer := m.renderFooter()
+	layout := m.layout()
+	var panes []string
+	if layout.matrixHeight > 0 {
+		panes = append(panes, m.renderMatrixPane(layout))
+	}
+	if layout.inspectorHeight > 0 {
+		panes = append(panes, m.renderInspectorPane(layout.inspectorWidth, layout.inspectorHeight))
+	}
+	body := lipgloss.JoinHorizontal(lipgloss.Top, panes...)
+	if layout.stacked {
+		body = lipgloss.JoinVertical(lipgloss.Left, panes...)
+	}
+	return fitTerminal(lipgloss.JoinVertical(lipgloss.Left, m.renderHeader(), body, m.renderFooter()), m.width, m.height)
+}
 
-	return lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+func fitTerminal(text string, width, height int) string {
+	lines := strings.Split(text, "\n")
+	lines = lines[:min(len(lines), height)]
+	for i, line := range lines {
+		lines[i] = ansi.Truncate(line, width, "")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderPane(style lipgloss.Style, text string, width, height int) string {
+	content := fitTerminal(strings.TrimSuffix(text, "\n"), width-2, height-2)
+	return style.Width(width - 2).Height(height - 2).Render(content)
 }
 
 func (m Model) renderHeader() string {
@@ -55,13 +81,10 @@ func (m Model) renderHeader() string {
 		m.summary.TruncatedStepCount-len(m.compactEstimates),
 		liveBadge,
 	)
-	if m.width > 0 && len(text) > m.width {
-		text = text[:m.width]
-	}
-	return headerStyle.Width(m.width).Render(text)
+	return headerStyle.Width(m.width).Render(ansi.Truncate(text, max(1, m.width-2), ""))
 }
 
-func (m Model) renderMatrixPane(width, height int) string {
+func (m Model) renderMatrixPane(layout paneLayout) string {
 	style := paneInactiveStyle
 	if m.focus == FocusMatrix {
 		style = paneActiveStyle
@@ -76,18 +99,20 @@ func (m Model) renderMatrixPane(width, height int) string {
 		paneTitleStyle.Render("TOKEN MATRIX"), m.grid.TokensPerCell, filterLabel)
 
 	if len(m.grid.Cells) == 0 {
-		b.WriteString(mutedStyle.Render("\n(no matching steps in session)"))
+		b.WriteString(mutedStyle.Render("(no matching steps)") + "\n")
 	} else {
-		vpRows := height - 5
-		if vpRows < 1 {
-			vpRows = 1
-		}
-		endRow := m.matrixScrollRow + vpRows
+		endRow := m.matrixScrollRow + layout.matrixRows()
 		if endRow > m.grid.Rows {
 			endRow = m.grid.Rows
 		}
 		for r := m.matrixScrollRow; r < endRow; r++ {
-			fmt.Fprintf(&b, "%03d | ", r)
+			if layout.matrixPrefixWidth() > 0 {
+				if r < 1000 {
+					fmt.Fprintf(&b, "%03d | ", r)
+				} else {
+					b.WriteString("    | ")
+				}
+			}
 			for c := 0; c < m.grid.Cols; c++ {
 				cell, ok := m.grid.CellAt(r, c)
 				if !ok {
@@ -105,21 +130,14 @@ func (m Model) renderMatrixPane(width, height int) string {
 	} else {
 		b.WriteString(mutedStyle.Render("●user ◈think ●resp ◆call ○res ❖mix ▲trunc"))
 	}
-	return style.Width(width - 2).Height(height - 2).Render(b.String())
+	return renderPane(style, b.String(), layout.matrixWidth, layout.matrixHeight)
 }
 
-func (m Model) renderInspectorPane(width, height int) string {
-	style := paneInactiveStyle
-	if m.focus == FocusInspector {
-		style = paneActiveStyle
-	}
-
+func (m Model) inspectorDetails(height int) []string {
 	var b strings.Builder
 	b.WriteString(paneTitleStyle.Render("PAYLOAD INSPECTOR"))
-
 	if m.selectedRecordID < 0 {
-		b.WriteString("\n" + mutedStyle.Render("(empty session)"))
-		return style.Width(width - 2).Height(height - 2).Render(b.String())
+		return []string{b.String(), mutedStyle.Render("(empty session)")}
 	}
 
 	step := m.stepByRecordID[m.selectedRecordID]
@@ -142,7 +160,7 @@ func (m Model) renderInspectorPane(width, height int) string {
 		modeBadges += " [WRAP]"
 	}
 
-	fmt.Fprintf(&b, "  rec:%d step:%d cat:%s%s%s\n",
+	fmt.Fprintf(&b, "\nrec:%d step:%d cat:%s%s%s\n",
 		step.RecordID, step.StepIndex, step.Category, aggInfo, modeBadges)
 	estimateLabel := ""
 	if _, recovered := m.compactEstimates[step.RecordID]; len(step.TruncatedFields) > 0 && !recovered {
@@ -150,8 +168,10 @@ func (m Model) renderInspectorPane(width, height int) string {
 	}
 	fmt.Fprintf(&b, "est:%d tok%s  origin:%s  hoff:%d\n",
 		step.EstimatedTokens, estimateLabel, origin, m.inspectorHOffset)
-	fmt.Fprintf(&b, "%s: %d est tok  time:%s\n", step.Category,
-		m.summary.TokensByCategory[step.Category], SanitizeTerminalText(step.CreatedAt))
+	if height >= 9 {
+		fmt.Fprintf(&b, "%s: %d est tok  time:%s\n", step.Category,
+			m.summary.TokensByCategory[step.Category], SanitizeTerminalText(step.CreatedAt))
+	}
 
 	if step.InputTokens > 0 || step.CacheReadTokens > 0 || step.OutputTokens > 0 {
 		fmt.Fprintf(&b, "obs(turn): in=%d cache=%d out=%d\n",
@@ -164,20 +184,32 @@ func (m Model) renderInspectorPane(width, height int) string {
 		b.WriteString(warningStyle.Render("note: display capped at 64 KiB") + "\n")
 	}
 
-	if m.inspectorLoading {
-		b.WriteString(mutedStyle.Render("Loading payload..."))
-	} else if m.inspectorErr != nil {
-		b.WriteString(errorStyle.Render("Error: " + m.inspectorErr.Error()))
-	} else {
-		b.WriteString(m.inspectorVP.View())
-	}
+	lines := strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
+	return lines[:min(len(lines), max(1, height-3))]
+}
 
-	return style.Width(width - 2).Height(height - 2).Render(b.String())
+func (m Model) renderInspectorPane(width, height int) string {
+	style := paneInactiveStyle
+	if m.focus == FocusInspector {
+		style = paneActiveStyle
+	}
+	details := m.inspectorDetails(height)
+	if m.selectedRecordID >= 0 {
+		switch {
+		case m.inspectorLoading:
+			details = append(details, mutedStyle.Render("Loading payload..."))
+		case m.inspectorErr != nil:
+			details = append(details, errorStyle.Render("Error: "+SanitizeTerminalText(m.inspectorErr.Error())))
+		default:
+			details = append(details, m.inspectorVP.View())
+		}
+	}
+	return renderPane(style, strings.Join(details, "\n"), width, height)
 }
 
 func (m Model) renderFooter() string {
 	if m.mode == ModeSearch {
-		return footerStyle.Width(m.width).Render(fmt.Sprintf("Search: /%s_   (Enter:search  Esc:cancel)", m.searchInput))
+		return footerStyle.Width(m.width).Render(ansi.Truncate(fmt.Sprintf("Search: /%s_   (Enter:search  Esc:cancel)", m.searchInput), max(1, m.width-2), ""))
 	}
 	pos := "pos:none"
 	if m.selectedRecordID >= 0 {
@@ -200,10 +232,10 @@ func (m Model) renderFooter() string {
 		hints = "hjkl Tab Enter / f +/- w J y ? q"
 	}
 	line := fmt.Sprintf("%s%s | %s%s", pos, searchInfo, hints, status)
-	if m.width > 0 && len(line) > m.width {
-		line = line[:m.width]
+	if m.layout().stacked && m.height < 12 {
+		line = "Tab:switch pane  ?:help  q:quit"
 	}
-	return footerStyle.Width(m.width).Render(line)
+	return footerStyle.Width(m.width).Render(ansi.Truncate(line, max(1, m.width-2), ""))
 }
 
 func (m Model) renderHelpOverlay() string {
