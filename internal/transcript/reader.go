@@ -3,7 +3,9 @@ package transcript
 
 import "context"
 
-// BlockKey identifies a field within one session snapshot.
+// BlockKey identifies a field within one reader snapshot. Keys do not carry a
+// reader identity: callers must keep a key with the Reader that produced it
+// and discard keys when replacing that Reader.
 type BlockKey struct {
 	Offset int64
 	Field  string
@@ -18,7 +20,8 @@ type Block struct {
 	Truncated bool
 }
 
-// Payload contains the field text before formatting for the terminal.
+// Payload contains the field text before formatting for the terminal. Text
+// fields are decoded JSON strings; structured fields retain validated raw JSON.
 type Payload struct {
 	Text string
 }

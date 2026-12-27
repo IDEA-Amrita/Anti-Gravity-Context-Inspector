@@ -1,0 +1,2 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"synthetic request"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"synthetic response","thinking":"","tool_calls":[{"name":"synthetic_tool","args":{"value":"preview"}}],"truncated_fields":["tool_calls"]}

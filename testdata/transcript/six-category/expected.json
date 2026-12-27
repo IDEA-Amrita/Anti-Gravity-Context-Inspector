@@ -1,0 +1,55 @@
+{
+  "profile": "SyntheticComposite",
+  "identity_fields": ["step_index", "source", "type"],
+  "happy": {
+    "compact_bytes": 643,
+    "full_bytes": 598,
+    "compact_records": 5,
+    "full_records": 5,
+    "compact_record_offsets": [0, 94, 191, 321, 521],
+    "compact_record_lengths": [93, 96, 129, 199, 121],
+    "full_record_offsets": [0, 94, 191, 321, 496],
+    "full_record_lengths": [93, 96, 129, 174, 101],
+    "block_order": [
+      {"offset": 0, "field": "content", "category": "system", "truncated": false},
+      {"offset": 94, "field": "content", "category": "user", "truncated": false},
+      {"offset": 191, "field": "content", "category": "agent_response", "truncated": false},
+      {"offset": 191, "field": "thinking", "category": "agent_thinking", "truncated": false},
+      {"offset": 321, "field": "tool_calls", "category": "tool_call", "truncated": true},
+      {"offset": 521, "field": "content", "category": "tool_result", "truncated": true}
+    ],
+    "compact_payloads": [
+      {"offset": 0, "field": "content", "decoded": "synthetic system prompt", "utf8_bytes": 23, "provisional_bytes_div_four": 6},
+      {"offset": 94, "field": "content", "decoded": "synthetic user request", "utf8_bytes": 22, "provisional_bytes_div_four": 6},
+      {"offset": 191, "field": "content", "decoded": "synthetic agent response", "utf8_bytes": 24, "provisional_bytes_div_four": 6},
+      {"offset": 191, "field": "thinking", "decoded": "synthetic reasoning", "utf8_bytes": 19, "provisional_bytes_div_four": 5},
+      {"offset": 321, "field": "tool_calls", "raw": "[{\"name\":\"write_file\",\"args\":\"{\\\"path\\\":\\\"synthetic.txt\\\",\\\"Content\\\":\\\"preview omitted\\\"}\"}]", "utf8_bytes": 93, "provisional_bytes_div_four": 24},
+      {"offset": 521, "field": "content", "decoded": "synthetic result preview", "utf8_bytes": 24, "provisional_bytes_div_four": 6}
+    ],
+    "identities": [
+      [0, "SYSTEM", "SYSTEM_PROMPT"],
+      [1, "USER_EXPLICIT", "USER_INPUT"],
+      [2, "MODEL", "PLANNER_RESPONSE"],
+      [3, "MODEL", "TOOL_INVOCATION"],
+      [4, "TOOL", "TOOL_RESULT"]
+    ],
+    "full_only_markers": [
+      "SYNTHETIC_FULL_ONLY_WRITE_7E57C0DE",
+      "SYNTHETIC_FULL_ONLY_RESULT_91A2B3C4"
+    ],
+    "full_payloads": [
+      {"identity": [3, "MODEL", "TOOL_INVOCATION"], "field": "tool_calls", "raw": "[{\"name\":\"write_file\",\"args\":{\"path\":\"synthetic.txt\",\"Content\":\"SYNTHETIC_FULL_ONLY_WRITE_7E57C0DE\"}}]"},
+      {"identity": [4, "TOOL", "TOOL_RESULT"], "field": "content", "decoded": "SYNTHETIC_FULL_ONLY_RESULT_91A2B3C4"}
+    ]
+  },
+  "variants": {
+    "compact-pending.jsonl": {"status": "pending", "final_lf": false},
+    "full-pending.jsonl": {"status": "pending", "final_lf": false},
+    "compact-append-completed.jsonl": {"status": "complete", "records": 6},
+    "full-append-completed.jsonl": {"status": "complete", "records": 6},
+    "full-duplicate.jsonl": {"status": "complete", "records": 6, "matching_identity_count": 2},
+    "full-missing.jsonl": {"status": "complete", "records": 4, "matching_identity_count": 0},
+    "full-malformed.jsonl": {"status": "invalid", "physical_records": 6},
+    "full-reordered.jsonl": {"status": "complete", "records": 5}
+  }
+}
