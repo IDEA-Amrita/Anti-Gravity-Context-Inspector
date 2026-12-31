@@ -429,7 +429,7 @@ func LoadStepPayloadWithFullIndex(transcriptPath, fullPath string, hasFull bool,
 	}
 	if !hasFull {
 		raw, rerr := LoadRawPayload(transcriptPath, step.Span)
-		return raw, false, "transcript_full.jsonl not found; showing compact record", rerr
+		return raw, false, "transcript_full.jsonl unavailable; showing compact record", rerr
 	}
 	if idx == nil {
 		raw, rerr := LoadRawPayload(transcriptPath, step.Span)
@@ -512,7 +512,7 @@ func LoadStepPayloadWithIndex(transcriptPath, fullPath string, hasFull bool, ful
 	if len(step.TruncatedFields) > 0 {
 		if !hasFull {
 			raw, rerr := LoadRawPayload(transcriptPath, step.Span)
-			return raw, false, "transcript_full.jsonl not found; showing compact record", rerr
+			return raw, false, "transcript_full.jsonl unavailable; showing compact record", rerr
 		}
 		if fullIndex == nil {
 			raw, rerr := LoadRawPayload(transcriptPath, step.Span)

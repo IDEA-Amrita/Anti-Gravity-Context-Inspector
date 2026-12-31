@@ -19,12 +19,15 @@ type FullSpanDelta struct {
 type UpdateEvent struct {
 	// CompactInfo captures the observation. CommittedEnd excludes the pending
 	// EOF suffix; NextRecordID counts nonblank records only.
-	CompactInfo   os.FileInfo
-	CommittedEnd  int64
-	NextRecordID  int
-	Appended      []transcript.StepMetadata
-	Reset         bool
-	ResetSummary  *transcript.SessionSummary
+	CompactInfo  os.FileInfo
+	CommittedEnd int64
+	NextRecordID int
+	Appended     []transcript.StepMetadata
+	Reset        bool
+	ResetSummary *transcript.SessionSummary
+	// FullPath belongs to this observation. Empty means the companion was
+	// absent or rejected. Only meaningful on FullReset or HasFullUpdate.
+	FullPath      string
 	FullReset     bool
 	FullDeltas    []FullSpanDelta
 	HasFullUpdate bool

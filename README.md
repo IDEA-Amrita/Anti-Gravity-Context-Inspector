@@ -79,7 +79,7 @@ agci inspect --transcript evidence/E03-large/transcript.jsonl --step 7
 | `y` | Copy inspected payload to local clipboard (`clip.exe`, `wl-copy`, `xclip`, `xsel`) |
 | `p` | Pause / resume live transcript monitoring |
 | `F` | Toggle follow-latest mode during live monitoring |
-| `r` | Manual refresh of transcript |
+| `r` | Refresh once while paused or offline, or retry a failed reload |
 | `s` | Return to session picker (when launched with discovery) |
 | `?` | Toggle keyboard shortcut help overlay |
 | `q` / `Ctrl+C` | Exit AGCI |
@@ -105,6 +105,10 @@ Full benchmark methodology and tables are in [docs/BENCHMARKS.md](docs/BENCHMARK
 - Zero network calls, HTTP proxies, or telemetry.
 - Scopes default session discovery to the current user profile only.
 - Strips untrusted ANSI/OSC/C0/C1 control sequences from transcript data before terminal rendering.
+
+## Transcript Refresh
+
+When a transcript is replaced, AGCI refreshes the selected record. If the full transcript disappears or fails validation, the inspector falls back to the compact record and restores its provisional token estimate. Press `r` while paused to check for a repaired file without resuming live monitoring.
 
 ## Known Limitations
 

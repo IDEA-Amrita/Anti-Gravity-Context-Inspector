@@ -14,8 +14,9 @@ import (
 
 // WatcherEventMsg wraps an incremental UpdateEvent from internal/watcher.
 type WatcherEventMsg struct {
-	Event  watcher.UpdateEvent
-	source <-chan watcher.UpdateEvent
+	Event   watcher.UpdateEvent
+	source  <-chan watcher.UpdateEvent
+	refresh *watcher.Config
 }
 
 func (m *Model) startWatcher() tea.Cmd {
@@ -26,6 +27,7 @@ func (m *Model) startWatcher() tea.Cmd {
 		return nil
 	}
 
+	m.pendingRefresh = nil
 	cfg := watcher.ConfigFromSummary(m.summary, m.fullPath)
 	cfg.PollInterval = 300 * time.Millisecond
 	w := watcher.New(cfg)
@@ -66,15 +68,17 @@ func waitForWatcherCmd(ch <-chan watcher.UpdateEvent) tea.Cmd {
 	}
 }
 
-func manualRefreshCmd(cfg watcher.Config) tea.Cmd {
+func (m *Model) manualRefreshCmd(cfg watcher.Config) tea.Cmd {
+	// The captured configuration identifies this request, even across
+	// repeated refreshes or reopening the same session.
+	m.pendingRefresh = &cfg
 	return func() tea.Msg {
 		w := watcher.New(cfg)
 		ev, changed := w.PollOnce()
 		if !changed {
 			ev = watcher.UpdateEvent{At: time.Now()}
 		}
-		ev.FullReset = ev.HasFullUpdate
-		return WatcherEventMsg{Event: ev}
+		return WatcherEventMsg{Event: ev, refresh: &cfg}
 	}
 }
 
@@ -121,17 +125,11 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 		for _, s := range m.summary.Steps {
 			m.stepByRecordID[s.RecordID] = s
 		}
-		if ev.FullReset {
-			m.fullIndex = &transcript.FullIndex{
-				ByStep:     make(map[int][]transcript.ByteSpan),
-				ByRecordID: make(map[int]transcript.ByteSpan),
-			}
-		}
-		if ev.Err == nil {
-			m.mergeFullDeltas(ev.FullDeltas)
-		}
+		m.applyFullUpdate(ev)
 		m.rebuildGrid()
-		m.statusMsg = "Transcript reset/replaced; reloaded"
+		if ev.Err == nil {
+			m.statusMsg = "Transcript reset/replaced; reloaded"
+		}
 		return m.triggerPayloadLoad()
 	}
 
@@ -156,31 +154,18 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 		}
 		ev.Appended = candidate.Steps[m.summary.TotalSteps:]
 	}
-	if ev.HasFullUpdate || ev.FullReset {
-		if !ev.FullReset {
-			m.summary.ObserveFull(false)
-		}
-		if ev.FullReset {
-			m.restoreCompactEstimates()
-		}
-		if ev.Err == nil {
-			m.fullPath, m.hasFull = transcript.ResolveCompanionFullPath(m.transcriptPath)
-		}
-		if ev.FullReset || m.fullIndex == nil {
-			m.fullIndex = &transcript.FullIndex{
-				ByStep:     make(map[int][]transcript.ByteSpan),
-				ByRecordID: make(map[int]transcript.ByteSpan),
-			}
-		}
-		if ev.Err == nil {
-			m.mergeFullDeltas(ev.FullDeltas)
-		}
-		m.fullIndexReady = ev.Err == nil
-
+	if ev.FullReset {
+		m.restoreCompactEstimates()
+	} else if ev.HasFullUpdate {
+		m.summary.ObserveFull(false)
 	}
+	m.applyFullUpdate(ev)
 
+	// A reset cleared the inspector even for compact-only selections.
+	// Deltas can also complete a truncated selection during a compact append.
+	reload := ev.FullReset || (ev.HasFullUpdate && len(m.stepByRecordID[m.selectedRecordID].TruncatedFields) > 0)
 	if len(ev.Appended) == 0 {
-		if ev.Err == nil && ev.HasFullUpdate && m.selectedRecordID >= 0 && len(m.stepByRecordID[m.selectedRecordID].TruncatedFields) > 0 {
+		if reload {
 			return m.triggerPayloadLoad()
 		}
 		return nil
@@ -220,15 +205,21 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 	}
 
 	m.rebuildGrid()
-	if !m.followLatest && m.selectedRecordID == prevSelected {
+	if !reload && !m.followLatest && m.selectedRecordID == prevSelected {
 		m.inspectorVP.SetYOffset(prevYOffset)
 		return nil
 	}
 	return m.triggerPayloadLoad()
 }
 
-func (m *Model) mergeFullDeltas(deltas []watcher.FullSpanDelta) {
-	if len(deltas) == 0 {
+// Publish the path and spans from the same successful watcher observation.
+func (m *Model) applyFullUpdate(ev watcher.UpdateEvent) {
+	if ev.Err != nil || !ev.HasFullUpdate {
+		return
+	}
+	m.fullPath = ev.FullPath
+	m.hasFull = ev.FullPath != ""
+	if !m.hasFull {
 		return
 	}
 	if m.fullIndex == nil {
@@ -237,7 +228,8 @@ func (m *Model) mergeFullDeltas(deltas []watcher.FullSpanDelta) {
 			ByRecordID: make(map[int]transcript.ByteSpan),
 		}
 	}
-	for _, d := range deltas {
+	m.fullIndexReady = true
+	for _, d := range ev.FullDeltas {
 		m.fullIndex.AddSpan(d.StepIndex, d.RecordID, d.Span)
 	}
 }

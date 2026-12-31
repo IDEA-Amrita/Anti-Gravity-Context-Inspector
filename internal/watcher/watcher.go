@@ -27,6 +27,7 @@ type Watcher struct {
 	nextRecordID int
 	txInfo       os.FileInfo
 
+	replayFull  bool
 	fullOffset  int64
 	fullDigest  [32]byte
 	fullInfo    os.FileInfo
@@ -86,6 +87,7 @@ func New(cfg Config) *Watcher {
 	return &Watcher{
 		transcriptPath: cfg.TranscriptPath,
 		fullPath:       fullPath,
+		replayFull:     cfg.initialInfo != nil && cfg.FullPath != "",
 		interval:       interval,
 		offset:         cfg.InitialOffset,
 		nextRecordID:   cfg.InitialNextID,
@@ -153,12 +155,9 @@ func (w *Watcher) poll(ctx context.Context) (UpdateEvent, bool) {
 		w.fullInfo = nil
 		w.fullNextRec = 0
 
-		deltas, _ := w.pollFullTranscript(ctx, &ev.Err)
 		ev.Reset = true
 		ev.ResetSummary = summary
-		ev.FullReset = true
-		ev.FullDeltas = deltas
-		ev.HasFullUpdate = len(deltas) > 0
+		w.updateFull(ctx, &ev)
 		return ev, true
 	}
 
@@ -187,12 +186,7 @@ func (w *Watcher) poll(ctx context.Context) (UpdateEvent, bool) {
 		}
 	}
 
-	if deltas, fullReset := w.pollFullTranscript(ctx, &ev.Err); len(deltas) > 0 || fullReset {
-		ev.FullReset = fullReset
-		ev.FullDeltas = deltas
-		ev.HasFullUpdate = true
-	}
-
+	w.updateFull(ctx, &ev)
 	if ev.CompactInfo == nil && !ev.HasFullUpdate {
 		return UpdateEvent{}, false
 	}
@@ -253,6 +247,19 @@ func (w *Watcher) readAppendedLines(ctx context.Context, end int64) ([]transcrip
 	}
 
 	return appended, nil
+}
+
+// A fresh watcher has no previous full-file cursor. On refresh or resume,
+// replace any existing index even when the companion vanished or is empty.
+func (w *Watcher) updateFull(ctx context.Context, ev *UpdateEvent) {
+	deltas, reset := w.pollFullTranscript(ctx, &ev.Err)
+	ev.FullReset = ev.Reset || w.replayFull || reset
+	w.replayFull = false
+	ev.FullDeltas = deltas
+	ev.HasFullUpdate = len(deltas) > 0 || ev.FullReset
+	if ev.HasFullUpdate && ev.Err == nil && w.fullInfo != nil {
+		ev.FullPath = w.fullPath
+	}
 }
 
 func (w *Watcher) pollFullTranscript(ctx context.Context, failure *error) (deltas []FullSpanDelta, fullReset bool) {

@@ -166,7 +166,7 @@ func TestWatcherCursorAcrossStartup(t *testing.T) {
 	changed := strings.ReplaceAll(row+row, "abcd", "wxyz")
 	// Publication check has completed. Neither deferred refresh nor live
 	// startup may adopt the replacement as the parsed cursor's identity.
-	refresh := manualRefreshCmd(cfg)
+	refresh := m.manualRefreshCmd(cfg)
 	replaceCompact(t, file, changed)
 	assertReplay := func(ev watcher.UpdateEvent) {
 		t.Helper()

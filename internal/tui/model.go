@@ -135,6 +135,7 @@ type Model struct {
 	followLatest    bool
 	newRecordsCount int
 	lastRefreshAt   time.Time
+	pendingRefresh  *watcher.Config
 	recovery        *compactRecovery
 	watcherCancel   context.CancelFunc
 	watcherCh       <-chan watcher.UpdateEvent

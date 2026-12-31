@@ -122,5 +122,11 @@ func (m *Model) finishRecovery(msg reloadResult) tea.Cmd {
 	}
 	m.recovery = nil
 	load := m.applyWatcherEvent(watcher.UpdateEvent{Reset: true, ResetSummary: msg.summary, FullReset: true})
-	return tea.Batch(load, m.startWatcher())
+	// Live monitoring replays the companion on its first poll. A paused
+	// or offline inspector needs one equivalent observation after recovery.
+	observe := m.startWatcher()
+	if observe == nil && (m.fullPath != "" || msg.summary.TruncatedStepCount > 0) {
+		observe = m.manualRefreshCmd(watcher.ConfigFromSummary(msg.summary, m.fullPath))
+	}
+	return tea.Batch(load, observe)
 }

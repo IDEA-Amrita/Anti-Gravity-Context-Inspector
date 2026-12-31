@@ -86,8 +86,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.screen != ScreenInspector || (msg.source != nil && msg.source != m.watcherCh) {
 			return m, nil
 		}
+		if msg.refresh != nil {
+			if msg.refresh != m.pendingRefresh {
+				return m, nil
+			}
+			m.pendingRefresh = nil
+			m.statusMsg = "Transcript refreshed"
+		}
 		var cmds []tea.Cmd
-		if !m.livePaused {
+		if !m.livePaused || msg.refresh != nil {
 			if cmd := m.applyWatcherEvent(msg.Event); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -251,7 +258,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.statusMsg = "Refreshing transcript..."
-		return m, manualRefreshCmd(watcher.ConfigFromSummary(m.summary, m.fullPath))
+		cmd := m.manualRefreshCmd(watcher.ConfigFromSummary(m.summary, m.fullPath))
+		return m, cmd
 	case "w":
 		m.wordWrap = !m.wordWrap
 		m.applyInspectorViewportContent()
