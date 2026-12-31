@@ -235,6 +235,14 @@ func (m Model) renderFooter() string {
 	if m.layout().stacked && m.height < 12 {
 		line = "Tab:switch pane  ?:help  q:quit"
 	}
+	// Navigation and diagnostics can be longer than the terminal. Keep
+	// the recovery action first even if navigation overwrote the status.
+	if m.recovery != nil {
+		line = m.recovery.notice()
+		if strings.HasPrefix(m.statusMsg, line) {
+			line = SanitizeTerminalText(m.statusMsg)
+		}
+	}
 	return footerStyle.Width(m.width).Render(ansi.Truncate(line, max(1, m.width-2), ""))
 }
 
@@ -253,7 +261,7 @@ func (m Model) renderHelpOverlay() string {
   y               Copy inspected payload to local clipboard
   p               Pause / resume live transcript monitoring
   F               Toggle follow-latest mode during live monitoring
-  r               Manual refresh of transcript
+  r               Refresh transcript / retry failed reload
   s               Return to session picker (when launched with discovery)
   ?               Toggle this help screen
   q / Ctrl+C      Quit AGCI

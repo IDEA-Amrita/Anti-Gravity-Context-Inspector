@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -18,18 +19,16 @@ type WatcherEventMsg struct {
 }
 
 func (m *Model) startWatcher() tea.Cmd {
-	m.stopWatcher()
+	if m.recovery != nil || m.watcherActive || m.livePaused {
+		return nil
+	}
 	if !m.liveEnabled || m.transcriptPath == "" {
 		return nil
 	}
 
-	w := watcher.New(watcher.Config{
-		TranscriptPath: m.transcriptPath,
-		FullPath:       m.fullPath,
-		InitialOffset:  m.summary.ParsedBytes,
-		InitialNextID:  m.summary.TotalSteps,
-		PollInterval:   300 * time.Millisecond,
-	})
+	cfg := watcher.ConfigFromSummary(m.summary, m.fullPath)
+	cfg.PollInterval = 300 * time.Millisecond
+	w := watcher.New(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
 	ch := make(chan watcher.UpdateEvent, 16)
 	m.watcherCancel = cancel
@@ -45,6 +44,10 @@ func (m *Model) startWatcher() tea.Cmd {
 }
 
 func (m *Model) stopWatcher() {
+	if m.recovery != nil {
+		m.recovery.cancel()
+		m.recovery = nil
+	}
 	if m.watcherCancel != nil {
 		m.watcherCancel()
 		m.watcherCancel = nil
@@ -63,14 +66,9 @@ func waitForWatcherCmd(ch <-chan watcher.UpdateEvent) tea.Cmd {
 	}
 }
 
-func manualRefreshCmd(transcriptPath, fullPath string, offset int64, nextID int) tea.Cmd {
+func manualRefreshCmd(cfg watcher.Config) tea.Cmd {
 	return func() tea.Msg {
-		w := watcher.New(watcher.Config{
-			TranscriptPath: transcriptPath,
-			FullPath:       fullPath,
-			InitialOffset:  offset,
-			InitialNextID:  nextID,
-		})
+		w := watcher.New(cfg)
 		ev, changed := w.PollOnce()
 		if !changed {
 			ev = watcher.UpdateEvent{At: time.Now()}
@@ -81,15 +79,42 @@ func manualRefreshCmd(transcriptPath, fullPath string, offset int64, nextID int)
 }
 
 func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
-	m.lastRefreshAt = ev.At
-	if ev.Err != nil {
-		m.statusMsg = fmt.Sprintf("Live error: %v", ev.Err)
+	if m.recovery != nil {
 		return nil
 	}
-
+	m.lastRefreshAt = ev.At
+	// Revocation is immediate. Rows, estimates, grid and deltas wait for
+	// a validated compact candidate on this model owner.
+	if ev.FullReset {
+		m.summary.ObserveFull(true)
+		m.inspectorErr = nil
+		m.inspectorFallback = ""
+		m.inspectorDisplayTruncated = false
+		m.payloadSeq++
+		m.cancelSearch()
+		m.searchMatches = nil
+		m.fullIndex = nil
+		m.fullIndexReady = false
+		m.hasFull = false
+		m.inspectorCopyRaw = ""
+		m.inspectorPlainRaw = ""
+		m.inspectorRawLines = nil
+		m.inspectorFromFull = false
+		m.inspectorLoading = false
+		m.inspectorVP.SetContent("")
+		m.inspectorVP.SetYOffset(0)
+	}
+	if ev.Err != nil {
+		m.statusMsg = fmt.Sprintf("Live error: %v", ev.Err)
+		if !ev.FullReset {
+			m.summary.RetireSelections()
+			return nil
+		}
+	}
 	if ev.Reset && ev.ResetSummary != nil {
 		m.cancelSearch()
 		m.searchMatches = nil
+		m.summary.RetireSelections()
 		m.summary = ev.ResetSummary
 		m.compactEstimates = nil
 		m.stepByRecordID = make(map[int]transcript.StepMetadata, len(m.summary.Steps))
@@ -102,36 +127,60 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 				ByRecordID: make(map[int]transcript.ByteSpan),
 			}
 		}
-		m.mergeFullDeltas(ev.FullDeltas)
+		if ev.Err == nil {
+			m.mergeFullDeltas(ev.FullDeltas)
+		}
 		m.rebuildGrid()
 		m.statusMsg = "Transcript reset/replaced; reloaded"
 		return m.triggerPayloadLoad()
 	}
 
-	if ev.HasFullUpdate {
-		if ev.FullReset && len(m.compactEstimates) > 0 {
-			for i, step := range m.summary.Steps {
-				if compact, ok := m.compactEstimates[step.RecordID]; ok {
-					m.setEstimate(i, compact)
-				}
-			}
-			m.compactEstimates = nil
-			m.rebuildGrid()
+	if ev.CompactInfo != nil || ev.CommittedEnd != 0 || ev.NextRecordID != 0 {
+		candidate := *m.summary
+		candidate.Steps = append(slices.Clone(candidate.Steps), ev.Appended...)
+		candidate.ParsedBytes = ev.CommittedEnd
+		var err error
+		if ev.CompactInfo == nil || ev.NextRecordID != len(candidate.Steps) || ev.CommittedEnd <= m.summary.ParsedBytes {
+			err = transcript.ErrSelection
+		} else {
+			err = candidate.AdvanceSnapshot(ev.CompactInfo)
 		}
-		m.fullPath, m.hasFull = transcript.ResolveCompanionFullPath(m.transcriptPath)
+		if err != nil {
+			m.statusMsg = fmt.Sprintf("Append rejected, reloading: %v", err)
+			m.stopWatcher()
+			return m.beginRecovery()
+		}
+		*m.summary = candidate
+		for _, step := range candidate.Steps {
+			m.stepByRecordID[step.RecordID] = step
+		}
+		ev.Appended = candidate.Steps[m.summary.TotalSteps:]
+	}
+	if ev.HasFullUpdate || ev.FullReset {
+		if !ev.FullReset {
+			m.summary.ObserveFull(false)
+		}
+		if ev.FullReset {
+			m.restoreCompactEstimates()
+		}
+		if ev.Err == nil {
+			m.fullPath, m.hasFull = transcript.ResolveCompanionFullPath(m.transcriptPath)
+		}
 		if ev.FullReset || m.fullIndex == nil {
 			m.fullIndex = &transcript.FullIndex{
 				ByStep:     make(map[int][]transcript.ByteSpan),
 				ByRecordID: make(map[int]transcript.ByteSpan),
 			}
 		}
-		m.mergeFullDeltas(ev.FullDeltas)
-		m.fullIndexReady = true
+		if ev.Err == nil {
+			m.mergeFullDeltas(ev.FullDeltas)
+		}
+		m.fullIndexReady = ev.Err == nil
 
 	}
 
 	if len(ev.Appended) == 0 {
-		if ev.HasFullUpdate && m.selectedRecordID >= 0 && len(m.stepByRecordID[m.selectedRecordID].TruncatedFields) > 0 {
+		if ev.Err == nil && ev.HasFullUpdate && m.selectedRecordID >= 0 && len(m.stepByRecordID[m.selectedRecordID].TruncatedFields) > 0 {
 			return m.triggerPayloadLoad()
 		}
 		return nil
@@ -141,7 +190,9 @@ func (m *Model) applyWatcherEvent(ev watcher.UpdateEvent) tea.Cmd {
 	prevYOffset := m.inspectorVP.YOffset
 
 	for _, s := range ev.Appended {
-		m.summary.Steps = append(m.summary.Steps, s)
+		if ev.CompactInfo == nil {
+			m.summary.Steps = append(m.summary.Steps, s)
+		}
 		m.stepByRecordID[s.RecordID] = s
 		m.summary.TotalSteps++
 		if s.InputTokens > 0 || s.CacheReadTokens > 0 {
@@ -189,4 +240,17 @@ func (m *Model) mergeFullDeltas(deltas []watcher.FullSpanDelta) {
 	for _, d := range deltas {
 		m.fullIndex.AddSpan(d.StepIndex, d.RecordID, d.Span)
 	}
+}
+
+func (m *Model) restoreCompactEstimates() {
+	if len(m.compactEstimates) == 0 {
+		return
+	}
+	for i, step := range m.summary.Steps {
+		if compact, ok := m.compactEstimates[step.RecordID]; ok {
+			m.setEstimate(i, compact)
+		}
+	}
+	m.compactEstimates = nil
+	m.rebuildGrid()
 }

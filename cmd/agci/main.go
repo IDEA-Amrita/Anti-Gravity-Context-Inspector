@@ -339,6 +339,9 @@ func runTUI(args []string) error {
 	if selectors > 1 || fs.NArg() != 0 {
 		return fmt.Errorf("choose one transcript selector")
 	}
+	runtimeCtx, stop := context.WithCancel(context.Background())
+	defer stop()
+	opts.Runtime = runtimeCtx
 	var m tui.Model
 	switch {
 	case *path != "":

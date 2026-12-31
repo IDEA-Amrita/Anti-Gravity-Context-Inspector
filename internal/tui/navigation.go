@@ -257,6 +257,9 @@ func (m *Model) cancelSearch() {
 }
 
 func (m *Model) executeSearch(query string) tea.Cmd {
+	if m.recovery != nil {
+		return nil
+	}
 	m.cancelSearch()
 	m.searchQuery = strings.TrimSpace(query)
 	m.searchMatches = nil

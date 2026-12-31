@@ -41,6 +41,8 @@ type ToolCall struct {
 // tool_calls) are intentionally excluded after categorization so memory stays
 // bounded; the raw JSON can be loaded on demand using Span.
 type StepMetadata struct {
+	owner           *snapshot
+	digest          [32]byte
 	RecordID        int
 	StepIndex       int
 	Source          string
@@ -73,6 +75,7 @@ const (
 // SessionSummary aggregates token counts and step statistics across an entire
 // parsed JSONL transcript.
 type SessionSummary struct {
+	snapshot                  *snapshot
 	FilePath                  string
 	ParsedBytes               int64
 	AccountingMode            AccountingMode
