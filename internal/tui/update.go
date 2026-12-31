@@ -5,6 +5,8 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/IDEA-Amrita/Anti-Gravity-Context-Inspector/internal/watcher"
 )
 
 type startWatcherSignalMsg struct{}
@@ -59,6 +61,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pickerErr = msg.Err
 			return m, nil
 		}
+		m.stopWatcher()
+		m.summary.RetireSelections()
 		opened := NewModelWithOptions(msg.Info.TranscriptPath, msg.Summary, m.opts)
 		opened.hasPicker = true
 		opened.payloadSeq = m.payloadSeq + 1
@@ -75,6 +79,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case reloadResult:
+		cmd := m.finishRecovery(msg)
+		return m, cmd
 	case WatcherEventMsg:
 		if m.screen != ScreenInspector || (msg.source != nil && msg.source != m.watcherCh) {
 			return m, nil
@@ -110,7 +117,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case PayloadLoadedMsg:
 		// Discard stale asynchronous responses from earlier selections.
-		if m.screen != ScreenInspector || msg.Seq != m.payloadSeq || msg.RecordID != m.selectedRecordID {
+		if m.recovery != nil || m.screen != ScreenInspector || msg.Seq != m.payloadSeq || msg.RecordID != m.selectedRecordID {
 			return m, nil
 		}
 		m.inspectorLoading = false
@@ -155,6 +162,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+c" {
 		m.stopWatcher()
 		m.cancelSearch()
+		m.summary.RetireSelections()
 		return m, tea.Quit
 	}
 
@@ -192,10 +200,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "q":
 		m.stopWatcher()
 		m.cancelSearch()
+		m.summary.RetireSelections()
 		return m, tea.Quit
 	case "s":
 		if m.hasPicker {
 			m.stopWatcher()
+			m.summary.RetireSelections()
 			picker := NewPickerModel(m.opts)
 			m.cancelSearch()
 			picker.payloadSeq = m.payloadSeq + 1
@@ -206,6 +216,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "p":
+		if m.recovery != nil {
+			return m, nil
+		}
 		if !m.liveEnabled {
 			m.liveEnabled = true
 		}
@@ -226,11 +239,19 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "r":
+		if m.recovery != nil {
+			if !m.recovery.exhausted {
+				return m, nil
+			}
+			m.recovery.cancel()
+			cmd := m.beginRecovery()
+			return m, cmd
+		}
 		if m.watcherActive {
 			return m, nil
 		}
 		m.statusMsg = "Refreshing transcript..."
-		return m, manualRefreshCmd(m.transcriptPath, m.fullPath, m.summary.ParsedBytes, m.summary.TotalSteps)
+		return m, manualRefreshCmd(watcher.ConfigFromSummary(m.summary, m.fullPath))
 	case "w":
 		m.wordWrap = !m.wordWrap
 		m.applyInspectorViewportContent()

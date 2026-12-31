@@ -88,6 +88,9 @@ func formatPayloadLines(sanitizedRaw string, rawMode bool) []string {
 }
 
 func (m *Model) triggerPayloadLoad() tea.Cmd {
+	if m.recovery != nil {
+		return nil
+	}
 	if m.selectedRecordID < 0 {
 		m.inspectorLoading = false
 		m.inspectorRawLines = []string{"(no record selected)"}

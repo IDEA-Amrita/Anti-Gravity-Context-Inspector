@@ -24,6 +24,7 @@ const (
 
 // Options configures optional TUI features such as live monitoring and session discovery.
 type Options struct {
+	Runtime  context.Context // Cancel outstanding reloads on program exit.
 	Live     bool
 	LogRoots []string
 	ASCII    bool
@@ -134,6 +135,7 @@ type Model struct {
 	followLatest    bool
 	newRecordsCount int
 	lastRefreshAt   time.Time
+	recovery        *compactRecovery
 	watcherCancel   context.CancelFunc
 	watcherCh       <-chan watcher.UpdateEvent
 	watcherActive   bool

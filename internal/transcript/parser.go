@@ -3,11 +3,15 @@ package transcript
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // rawStep is the minimal JSON projection decoded during streaming.
@@ -42,6 +46,13 @@ func EstimateTokens(byteLen int) int {
 // ParseFile streams a JSONL transcript in read-only mode, returning lightweight
 // StepMetadata entries with exact byte offsets for lazy payload loading.
 func ParseFile(path string) (*SessionSummary, error) {
+	return ParseFileContext(context.Background(), path, Limits{})
+}
+func ParseFileContext(ctx context.Context, path string, limits Limits) (*SessionSummary, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l := limits.defaults()
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open transcript %q: %w", path, err)
@@ -53,24 +64,37 @@ func ParseFile(path string) (*SessionSummary, error) {
 		AccountingMode:   AccountingEstimatedPayload,
 		TokensByCategory: make(map[Category]int),
 	}
+	info, e := f.Stat()
+	if e != nil {
+		return nil, e
+	}
+	summary.snapshot = newSnapshot(info)
+	summary.snapshot.limits = l
+	if !info.Mode().IsRegular() {
+		return nil, ErrCompactSnapshotChanged
+	}
 
-	reader := bufio.NewReaderSize(f, 64*1024)
+	reader := bufio.NewReaderSize(io.LimitReader(f, info.Size()), 64*1024)
+	var retained int64
 	var offset int64
 	seenIndices := make(map[int]bool)
 	prevStepIndex := -1
 
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := ReadFrame(ctx, reader, l.CompactBytes)
 		hasNewline := len(line) > 0 && line[len(line)-1] == '\n'
 		if len(line) > 0 {
 			lineLen := int64(len(line))
-			trimmed := bytes.TrimSpace(line)
+			trimmed := TrimJSONSpace(line)
 			if len(trimmed) > 0 {
-				meta, parseErr := parseLine(trimmed, offset, lineLen)
+				meta, parseErr := parseContext(ctx, trimmed, offset, lineLen, l.Depth)
 				if parseErr != nil {
 					// If we hit EOF without a trailing newline, treat it as an
 					// incomplete trailing record from an active session rather than
 					// failing the entire read.
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
 					if err == io.EOF && !hasNewline {
 						summary.Warnings = append(summary.Warnings,
 							fmt.Sprintf("skipped incomplete trailing record at offset %d (%d bytes)", offset, lineLen))
@@ -79,17 +103,38 @@ func ParseFile(path string) (*SessionSummary, error) {
 					return nil, fmt.Errorf("parse line at offset %d: %w", offset, parseErr)
 				}
 
-				if seenIndices[meta.StepIndex] {
-					summary.Warnings = append(summary.Warnings,
-						fmt.Sprintf("duplicate step_index %d at offset %d", meta.StepIndex, offset))
-				} else if prevStepIndex >= 0 && meta.StepIndex < prevStepIndex {
-					summary.Warnings = append(summary.Warnings,
-						fmt.Sprintf("non-monotonic step_index %d after %d at offset %d", meta.StepIndex, prevStepIndex, offset))
+				if len(summary.Warnings) < l.Diagnostics {
+					if seenIndices[meta.StepIndex] {
+						summary.Warnings = append(summary.Warnings,
+							fmt.Sprintf("duplicate step_index %d at offset %d", meta.StepIndex, offset))
+					} else if prevStepIndex >= 0 && meta.StepIndex < prevStepIndex {
+						summary.Warnings = append(summary.Warnings,
+							fmt.Sprintf("non-monotonic step_index %d after %d at offset %d", meta.StepIndex, prevStepIndex, offset))
+					}
 				}
 				seenIndices[meta.StepIndex] = true
 				prevStepIndex = meta.StepIndex
 
+				retained += rowCost(meta)
+				if summary.TotalSteps >= l.Records || retained > l.MetadataBytes {
+					return nil, ErrCompactRecordLimit
+				}
+				// Estimate capacity only after a sample of complete rows. A short
+				// first line cannot force a maximum-size allocation. Keep the ordinary
+				// per-record checks and append path when subsequent row sizes differ.
+				if summary.TotalSteps == 256 && offset > 0 {
+					guess := min(info.Size()/max(1, offset/256)+1, int64(l.Records), l.MetadataBytes/288, 50000)
+					if guess > int64(cap(summary.Steps)) {
+						rows := make([]StepMetadata, len(summary.Steps), guess)
+						copy(rows, summary.Steps)
+						summary.Steps = rows
+						summary.snapshot.seals = slices.Grow(summary.snapshot.seals, int(guess)-len(rows))
+					}
+				}
+				meta.owner = summary.snapshot
+				meta.digest = sha256.Sum256(line)
 				meta.RecordID = summary.TotalSteps
+				summary.snapshot.seals = append(summary.snapshot.seals, seal(meta))
 				summary.Steps = append(summary.Steps, meta)
 				summary.TotalSteps++
 				if meta.InputTokens > 0 || meta.CacheReadTokens > 0 {
@@ -121,7 +166,15 @@ func ParseFile(path string) (*SessionSummary, error) {
 			fmt.Sprintf("%d step(s) contain truncated fields; bytes/4 estimate undercounts full payload", summary.TruncatedStepCount))
 	}
 
-	return summary, nil
+	if len(summary.Warnings) > l.Diagnostics {
+		summary.Warnings = summary.Warnings[:l.Diagnostics]
+	}
+	fd, fe := f.Stat()
+	current, pe := os.Stat(path)
+	if fe != nil || pe != nil || !os.SameFile(info, fd) || !os.SameFile(info, current) || fd.Size() < info.Size() || current.Size() < info.Size() || current.Size() == info.Size() && !sameVersion(info, current) {
+		return nil, errors.Join(ErrCompactSnapshotChanged, fe, pe)
+	}
+	return summary, ctx.Err()
 }
 
 // ParseLine parses a single trimmed JSONL record at [offset, offset+rawLen)
@@ -136,6 +189,12 @@ func ParseLine(trimmed []byte, offset, rawLen int64, recordID int) (StepMetadata
 }
 
 func parseLine(trimmed []byte, offset, rawLen int64) (StepMetadata, error) {
+	return parseContext(context.Background(), trimmed, offset, rawLen, maxJSONNestingDepth)
+}
+func parseContext(ctx context.Context, trimmed []byte, offset, rawLen int64, depth int) (StepMetadata, error) {
+	if _, err := validateDepth(ctx, trimmed, depth); err != nil {
+		return StepMetadata{}, err
+	}
 	var raw rawStep
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
 		return StepMetadata{}, err
@@ -245,7 +304,7 @@ func LoadRawPayload(path string, span ByteSpan) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("stat %q: %w", path, err)
 	}
-	if span.Offset >= info.Size() || span.Offset+span.Length > info.Size() {
+	if span.Offset >= info.Size() || span.Length > info.Size()-span.Offset {
 		return nil, fmt.Errorf("byte span [%d:+%d] out of bounds for %q (size %d)", span.Offset, span.Length, path, info.Size())
 	}
 
@@ -274,21 +333,19 @@ func BuildStepSpanIndex(fullPath string) (map[int]ByteSpan, error) {
 	var offset int64
 
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := ReadFrame(context.Background(), reader, 4<<20)
 		if len(line) > 0 {
 			lineLen := int64(len(line))
-			trimmed := bytes.TrimSpace(line)
+			trimmed := TrimJSONSpace(line)
 			if len(trimmed) > 0 {
-				var header struct {
-					StepIndex int `json:"step_index"`
-				}
-				if jsonErr := json.Unmarshal(trimmed, &header); jsonErr != nil {
+				ordinal, jsonErr := HeaderStep(context.Background(), trimmed)
+				if jsonErr != nil {
 					if err == io.EOF && line[len(line)-1] != '\n' {
 						break
 					}
 					return nil, fmt.Errorf("index line at offset %d: %w", offset, jsonErr)
 				}
-				index[header.StepIndex] = ByteSpan{
+				index[ordinal] = ByteSpan{
 					Offset: offset,
 					Length: lineLen,
 				}
@@ -324,22 +381,20 @@ func BuildFullIndex(fullPath string) (*FullIndex, error) {
 	recordID := 0
 
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, err := ReadFrame(context.Background(), reader, 4<<20)
 		if len(line) > 0 {
 			lineLen := int64(len(line))
-			trimmed := bytes.TrimSpace(line)
+			trimmed := TrimJSONSpace(line)
 			if len(trimmed) > 0 {
-				var header struct {
-					StepIndex int `json:"step_index"`
-				}
-				if jsonErr := json.Unmarshal(trimmed, &header); jsonErr != nil {
+				ordinal, jsonErr := HeaderStep(context.Background(), trimmed)
+				if jsonErr != nil {
 					if err == io.EOF && line[len(line)-1] != '\n' {
 						break
 					}
 					return nil, fmt.Errorf("index line at offset %d: %w", offset, jsonErr)
 				}
 				span := ByteSpan{Offset: offset, Length: lineLen}
-				idx.ByStep[header.StepIndex] = append(idx.ByStep[header.StepIndex], span)
+				idx.ByStep[ordinal] = append(idx.ByStep[ordinal], span)
 				idx.ByRecordID[recordID] = span
 				recordID++
 			}
