@@ -114,12 +114,14 @@ func TestReturnedRecord(t *testing.T) {
 func TestReturnedRecordStale(t *testing.T) {
 	r, m := setupResolver(t, strings.Replace(good, `"content":"ok"`, `"content":"ok","thinking":123`, 1))
 	r.matches = synthetic
+	var hook hookErrors
 	r.boundary = func(stage string) {
 		if stage == "fields" {
-			writeLog(t, r.full, good+good)
+			hook.record(writeFileRaw(r.full, good+good))
 		}
 	}
 	p, e := r.Resolve(context.Background(), m)
+	hook.check(t)
 	assertRejected(t, p, e, ErrFullSnapshotStale)
 	if errors.Is(e, ErrFullFieldType) {
 		t.Fatal("stale candidate")
@@ -148,19 +150,23 @@ func FuzzReturnedRecord(f *testing.F) {
 func TestSelectedBytesAfterObservation(t *testing.T) {
 	r, m := setupResolver(t, good)
 	r.matches = synthetic
+	var hook hookErrors
 	r.boundary = func(stage string) {
 		if stage != "selected" {
 			return
 		}
 		info, e := os.Stat(r.full)
 		if e != nil {
-			t.Fatal(e)
+			hook.record(e)
+			return
 		}
-		writeLog(t, r.full, strings.Replace(good, "ok", "NO", 1))
-		if e = os.Chtimes(r.full, info.ModTime(), info.ModTime()); e != nil {
-			t.Fatal(e)
+		if e = writeFileRaw(r.full, strings.Replace(good, "ok", "NO", 1)); e != nil {
+			hook.record(e)
+			return
 		}
+		hook.record(os.Chtimes(r.full, info.ModTime(), info.ModTime()))
 	}
 	p, e := r.Resolve(context.Background(), m)
+	hook.check(t)
 	assertRejected(t, p, e, ErrFullSnapshotStale)
 }

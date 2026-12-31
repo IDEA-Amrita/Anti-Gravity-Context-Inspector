@@ -458,8 +458,11 @@ func TestFullPayloadBypassAndSessions(t *testing.T) {
 }
 
 func TestCacheAuthorityCheckpoints(t *testing.T) {
-	for _, stage := range []string{"selected", "fields", "owner", "retire", "cancel", "remove"} {
+	for _, stage := range []string{"selected", "fields", "owner", "retire", "cancel", "cancel_and_overwrite", "remove"} {
 		t.Run(stage, func(t *testing.T) {
+			if stage == "remove" && runtime.GOOS == "windows" {
+				t.Skip("Windows os.Open omits FILE_SHARE_DELETE; open companion file cannot be unlinked while held open")
+			}
 			r, step := setupResolver(t, good)
 			r.matches = synthetic
 			mustReadStage4(t, r, step)
@@ -473,6 +476,7 @@ func TestCacheAuthorityCheckpoints(t *testing.T) {
 			if stage == "retire" {
 				want = ErrRetired
 			}
+			var hook hookErrors
 			r.boundary = func(at string) {
 				if at != "fields" && stage != "selected" || stage == "selected" && at != "selected" {
 					return
@@ -484,28 +488,35 @@ func TestCacheAuthorityCheckpoints(t *testing.T) {
 					cancel()
 				case "owner":
 					(&SessionSummary{snapshot: r.owner}).RetireSelections()
+				case "cancel_and_overwrite":
+					cancel()
+					hook.record(writeFileRaw(r.full, ""))
 				case "remove":
 					cancel()
-					if e := os.Remove(r.full); e != nil {
-						t.Fatal(e)
-					}
+					hook.record(os.Remove(r.full))
 				default:
 					old, e := os.Stat(r.full)
 					if e != nil {
-						t.Fatal(e)
+						hook.record(e)
+						return
 					}
-					writeLog(t, r.full, strings.Replace(good, "ok", "NO", 1))
-					if e = os.Chtimes(r.full, old.ModTime(), old.ModTime()); e != nil {
-						t.Fatal(e)
+					if e = writeFileRaw(r.full, strings.Replace(good, "ok", "NO", 1)); e != nil {
+						hook.record(e)
+						return
 					}
+					hook.record(os.Chtimes(r.full, old.ModTime(), old.ModTime()))
 				}
 			}
 			if stage == "owner" {
 				want = ErrRetired
 			}
 			p, e := r.Resolve(ctx, step)
+			hook.check(t)
 			if !errors.Is(e, want) || len(p.Raw) > 0 || p.Status == VerifiedFull {
 				t.Fatal(stage, e)
+			}
+			if stage == "cancel_and_overwrite" && !errors.Is(e, context.Canceled) {
+				t.Fatal(e)
 			}
 			if stage == "remove" && (!errors.Is(e, os.ErrNotExist) || !errors.Is(e, context.Canceled)) {
 				t.Fatal(e)

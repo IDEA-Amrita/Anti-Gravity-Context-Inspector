@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -147,12 +148,14 @@ func TestSchemaWire(t *testing.T) {
 		if !errors.Is(e, tc.want) || tc.want != nil && (len(p.Raw) > 0 || p.Status == VerifiedFull) || tc.want == nil && (string(p.Raw) != strings.TrimSpace(data) || p.Status != VerifiedFull) {
 			t.Fatal(tc, e)
 		}
+		var hook hookErrors
 		v.boundary = func(stage string) {
 			if stage == "fields" {
-				writeLog(t, r.full, data+good)
+				hook.record(writeFileRaw(r.full, data+good))
 			}
 		}
 		p, e = v.Resolve(context.Background(), s.Steps[0])
+		hook.check(t)
 		assertRejected(t, p, e, ErrFullSnapshotStale)
 		if errors.Is(e, ErrFullFieldType) || errors.Is(e, ErrUnsupportedSelectionField) {
 			t.Fatal(e)
@@ -174,19 +177,43 @@ func TestRejectedResourceAuthority(t *testing.T) {
 		if !errors.Is(e, tc.want) || p.Raw != nil {
 			t.Errorf("stable %v want %v", e, tc.want)
 		}
-		r.boundary = func(stage string) {
-			if stage == "publish" {
-				cancel()
-				if e := os.Remove(r.full); e != nil {
-					t.Fatal(e)
+		t.Run("cancel_and_shrink_while_open", func(t *testing.T) {
+			r2, m2 := setupResolver(t, good+good)
+			r2.matches = synthetic
+			r2.limits = tc.l.defaults()
+			ctx2, cancel2 := context.WithCancel(context.Background())
+			var hook hookErrors
+			r2.boundary = func(stage string) {
+				if stage == "publish" {
+					cancel2()
+					hook.record(writeFileRaw(r2.full, ""))
 				}
 			}
-		}
-		p, e = r.Resolve(ctx, m)
-		assertRejected(t, p, e, ErrFullSnapshotStale)
-		if errors.Is(e, tc.want) || !errors.Is(e, os.ErrNotExist) || !errors.Is(e, context.Canceled) {
-			t.Error(e)
-		}
+			p2, e2 := r2.Resolve(ctx2, m2)
+			hook.check(t)
+			assertRejected(t, p2, e2, ErrFullSnapshotStale)
+			if errors.Is(e2, tc.want) || !errors.Is(e2, context.Canceled) {
+				t.Error(e2)
+			}
+		})
+		t.Run("cancel_and_remove_while_open", func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows os.Open omits FILE_SHARE_DELETE; open companion file cannot be unlinked while held open")
+			}
+			var hook hookErrors
+			r.boundary = func(stage string) {
+				if stage == "publish" {
+					cancel()
+					hook.record(os.Remove(r.full))
+				}
+			}
+			p, e = r.Resolve(ctx, m)
+			hook.check(t)
+			assertRejected(t, p, e, ErrFullSnapshotStale)
+			if errors.Is(e, tc.want) || !errors.Is(e, os.ErrNotExist) || !errors.Is(e, context.Canceled) {
+				t.Error(e)
+			}
+		})
 	}
 }
 func TestPhysicalWhitespace(t *testing.T) {

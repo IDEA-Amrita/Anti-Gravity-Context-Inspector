@@ -143,6 +143,7 @@ func TestReentrantContextSideEffectsFromErr(t *testing.T) {
 			r, m := setupResolver(t, good)
 			r.matches = synthetic
 			s := &SessionSummary{snapshot: r.owner}
+			var hook hookErrors
 			var triggered atomic.Bool
 			base, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -158,7 +159,7 @@ func TestReentrantContextSideEffectsFromErr(t *testing.T) {
 						case "epoch":
 							s.ObserveFull(false)
 						case "stale":
-							writeLog(t, r.full, good+good)
+							hook.record(writeFileRaw(r.full, good+good))
 							s.ObserveFull(false)
 							cancel()
 						}
@@ -166,6 +167,7 @@ func TestReentrantContextSideEffectsFromErr(t *testing.T) {
 				},
 			}
 			res, err := resolveWithTimeout(t, r, ctx, m)
+			hook.check(t)
 			want := ErrFullSnapshotStale
 			if mode == "retire" {
 				want = ErrRetired

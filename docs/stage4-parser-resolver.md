@@ -255,3 +255,17 @@ matching remains unsupported (`ErrMatchingUnsupported`), filesystem consistency
 covers validated observations only, legacy inspector/search/CLI loaders still
 require coordinated cutover, and combined startup, cold selection, and
 application-wide memory/append performance targets remain `PARTIAL`.
+
+## Worker finalization and Windows test portability
+
+`runRequest` finalizes completion inside a `defer` so abnormal worker
+termination (such as `runtime.Goexit()` or an unrecovered panic) still records
+an explicit failure (`errWorkerTerminated`), removes `r.active[a.key]` only when
+the request still owns that key, closes `a.done` once, wakes `r.space` waiters,
+releases `r.writer`, and cancels `a.ctx` without swallowing panics or publishing
+partial results. On Windows, Go's `os.Open` omits `FILE_SHARE_DELETE`, so tests
+that unlink or rename over an actively open companion file are isolated into
+narrowly scoped POSIX subtests on the owning test goroutine; non-POSIX checks
+(overwrite/shrink while open, replace between opens, cancel, retire, and stale
+precedence) run on all platforms. Native Windows runtime validation remains
+pending Windows CI execution.

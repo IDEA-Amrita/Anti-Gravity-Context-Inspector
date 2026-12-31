@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -11,6 +12,34 @@ import (
 	"testing"
 	"time"
 )
+
+type hookErrors struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (h *hookErrors) record(err error) {
+	if err == nil {
+		return
+	}
+	h.mu.Lock()
+	h.err = errors.Join(h.err, err)
+	h.mu.Unlock()
+}
+
+func (h *hookErrors) check(t *testing.T) {
+	t.Helper()
+	h.mu.Lock()
+	err := h.err
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFileRaw(p, data string) error {
+	return os.WriteFile(p, []byte(data), 0600)
+}
 
 const good = `{"step_index":7,"source":"M","type":"T","content":"ok"}` + "\n"
 const preview = `{"step_index":7,"source":"M","type":"T","content":"...","truncated_fields":["content"]}` + "\n"
@@ -67,20 +96,50 @@ func TestGenerationIsolation(t *testing.T) {
 		if e != tc.want || tc.want == nil && string(p.Raw) != strings.TrimSpace(good) || tc.want != nil && len(p.Raw) != 0 {
 			t.Fatalf("stable outcome %v want %v", e, tc.want)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		r.boundary = func(stage string) {
-			if stage == "fields" {
-				cancel()
-				if e := os.Remove(r.full); e != nil {
-					t.Fatal(e)
+		t.Run("cancel_and_overwrite_while_open", func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			replacement := ""
+			if tc.data == "" {
+				replacement = good
+			}
+			var hook hookErrors
+			r.boundary = func(stage string) {
+				if stage == "fields" {
+					cancel()
+					hook.record(writeFileRaw(r.full, replacement))
 				}
 			}
-		}
-		p, e = r.Resolve(ctx, m)
-		assertRejected(t, p, e, ErrFullSnapshotStale)
-		if !errors.Is(e, os.ErrNotExist) || !errors.Is(e, context.Canceled) {
-			t.Fatal(e)
-		}
+			p, e := r.Resolve(ctx, m)
+			hook.check(t)
+			assertRejected(t, p, e, ErrFullSnapshotStale)
+			if !errors.Is(e, context.Canceled) {
+				t.Fatal(e)
+			}
+		})
+		t.Run("cancel_and_remove_while_open", func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Windows os.Open omits FILE_SHARE_DELETE; open companion file cannot be unlinked while held open")
+			}
+			r2, m2 := setupResolver(t, tc.data)
+			r2.matches = synthetic
+			if _, e := r2.Resolve(context.Background(), m2); e != tc.want {
+				t.Fatalf("stable outcome %v want %v", e, tc.want)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			var hook hookErrors
+			r2.boundary = func(stage string) {
+				if stage == "fields" {
+					cancel()
+					hook.record(os.Remove(r2.full))
+				}
+			}
+			p, e := r2.Resolve(ctx, m2)
+			hook.check(t)
+			assertRejected(t, p, e, ErrFullSnapshotStale)
+			if !errors.Is(e, os.ErrNotExist) || !errors.Is(e, context.Canceled) {
+				t.Fatal(e)
+			}
+		})
 	}
 }
 
@@ -133,8 +192,11 @@ func TestGenerationGrowth(t *testing.T) {
 }
 
 func TestGenerationMutation(t *testing.T) {
-	for _, mode := range []string{"replace", "rewrite", "shrink", "retire", "append", "cancel"} {
+	for _, mode := range []string{"replace", "replace_between_opens", "rewrite", "shrink", "retire", "append", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
+			if mode == "replace" && runtime.GOOS == "windows" {
+				t.Skip("Windows os.Open omits FILE_SHARE_DELETE; companion file cannot be replaced via rename while held open")
+			}
 			r, m := setupResolver(t, good)
 			r.matches = synthetic
 			ctx, cancel := context.WithCancel(context.Background())
@@ -147,6 +209,21 @@ func TestGenerationMutation(t *testing.T) {
 				writeLog(t, r.full, good+good)
 				want = context.Canceled
 			}
+			if mode == "retire" {
+				want = ErrRetired
+			}
+			if mode == "replace_between_opens" {
+				writeLog(t, r.full+"2", good)
+				if e := os.Rename(r.full+"2", r.full); e != nil {
+					t.Fatal(e)
+				}
+				p, e := r.Resolve(context.Background(), m)
+				assertRejected(t, p, e, ErrFullSnapshotStale)
+				p, e = r.Resolve(context.Background(), m)
+				assertRejected(t, p, e, ErrFullSnapshotStale)
+				return
+			}
+			var hook hookErrors
 			r.boundary = func(stage string) {
 				if mode == "cancel" && stage == "prefix" {
 					cancel()
@@ -156,26 +233,28 @@ func TestGenerationMutation(t *testing.T) {
 				}
 				switch mode {
 				case "replace":
-					writeLog(t, r.full+"2", good)
-					if e := os.Rename(r.full+"2", r.full); e != nil {
-						t.Fatal(e)
+					if e := writeFileRaw(r.full+"2", good); e != nil {
+						hook.record(e)
+						return
 					}
+					hook.record(os.Rename(r.full+"2", r.full))
 				case "rewrite":
-					writeLog(t, r.full, strings.Replace(good, "ok", "NO", 1))
-					now := time.Now().Add(time.Hour)
-					if e := os.Chtimes(r.full, now, now); e != nil {
-						t.Fatal(e)
+					if e := writeFileRaw(r.full, strings.Replace(good, "ok", "NO", 1)); e != nil {
+						hook.record(e)
+						return
 					}
+					now := time.Now().Add(time.Hour)
+					hook.record(os.Chtimes(r.full, now, now))
 				case "shrink":
-					writeLog(t, r.full, "")
+					hook.record(writeFileRaw(r.full, ""))
 				case "retire":
 					r.Retire()
-					want = ErrRetired
 				case "append":
-					writeLog(t, r.full, good+good)
+					hook.record(writeFileRaw(r.full, good+good))
 				}
 			}
 			p, e := r.Resolve(ctx, m)
+			hook.check(t)
 			assertRejected(t, p, e, want)
 			r.boundary = nil
 			if mode == "cancel" || mode == "append" {
@@ -249,12 +328,14 @@ func TestRejectedBuildPrecedence(t *testing.T) {
 		if resource {
 			r.limits.FullBytes = 1
 		}
+		var hook hookErrors
 		r.boundary = func(stage string) {
 			if stage == "publish" {
-				writeLog(t, r.full, good)
+				hook.record(writeFileRaw(r.full, good))
 			}
 		}
 		p, e := r.Resolve(context.Background(), m)
+		hook.check(t)
 		assertRejected(t, p, e, ErrFullSnapshotStale)
 		if errors.Is(e, ErrFullIndexIncomplete) || errors.Is(e, ErrFullRecordTooLarge) || r.generation != nil {
 			t.Fatal(e)

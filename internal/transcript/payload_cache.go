@@ -312,14 +312,32 @@ func candidateFailure(err error) bool {
 		err == ErrUnsupportedSelectionField
 }
 
+var errWorkerTerminated = errors.New("transcript worker terminated unexpectedly")
+
 func (r *Resolver) runRequest(a *request, s StepMetadata) {
+	completed := false
+	var err error
+	defer func() {
+		if !completed {
+			r.owner.mu.Lock()
+			finalErr := r.finalizeErrorLocked(a, err)
+			if finalErr == nil || candidateFailure(finalErr) {
+				finalErr = errWorkerTerminated
+			} else {
+				finalErr = errors.Join(finalErr, errWorkerTerminated)
+			}
+			r.finishRequestLocked(a, finalErr)
+			r.owner.mu.Unlock()
+		}
+		if a.writing {
+			<-r.writer
+		}
+		a.cancel()
+	}()
 	stop := context.AfterFunc(r.owner.life, a.cancel)
 	defer stop()
-	defer a.cancel()
-	result, err := r.readRecord(a.ctx, s, a)
-	if a.writing {
-		defer func() { <-r.writer }()
-	}
+	var result RecordResult
+	result, err = r.readRecord(a.ctx, s, a)
 
 	var entry *payloadEntry
 	if err == nil && result.Fallback == nil && !a.hit && r.limits.CacheEntries > 0 && int64(len(result.Raw)) <= r.limits.CacheBytes {
@@ -332,19 +350,7 @@ func (r *Resolver) runRequest(a *request, s StepMetadata) {
 	// without invoking caller context methods while holding r.owner.mu.
 	r.lockWithInterest(a, true)
 	defer r.owner.mu.Unlock()
-	if e := r.check(a.ctx); e != nil {
-		if candidateFailure(err) {
-			err = e
-		} else {
-			err = errors.Join(err, e)
-		}
-	}
-	if a.writing && a.key.hint != r.owner.fullEpoch.Load() {
-		if candidateFailure(err) {
-			err = nil
-		}
-		err = errors.Join(ErrFullSnapshotStale, err)
-	}
+	err = r.finalizeErrorLocked(a, err)
 	if err == nil {
 		a.result = result
 		if result.Fallback == nil && a.key.hint == r.owner.fullEpoch.Load() {
@@ -361,11 +367,41 @@ func (r *Resolver) runRequest(a *request, s StepMetadata) {
 				}
 			}
 		}
-	} else if errors.Is(err, ErrCompactSnapshotChanged) || errors.Is(err, ErrFullSnapshotStale) {
+	}
+	r.finishRequestLocked(a, err)
+	completed = true
+}
+
+// finalizeErrorLocked applies internal lifecycle checks, observation-epoch
+// validation, candidate-error suppression, and cache invalidation while
+// holding r.owner.mu. Caller-controlled contexts are never inspected here.
+func (r *Resolver) finalizeErrorLocked(a *request, err error) error {
+	if e := r.check(a.ctx); e != nil {
+		if candidateFailure(err) {
+			err = e
+		} else {
+			err = errors.Join(err, e)
+		}
+	}
+	if a.writing && a.key.hint != r.owner.fullEpoch.Load() {
+		if candidateFailure(err) {
+			err = nil
+		}
+		err = errors.Join(ErrFullSnapshotStale, err)
+	}
+	if errors.Is(err, ErrCompactSnapshotChanged) || errors.Is(err, ErrFullSnapshotStale) {
 		r.payloads.clear()
 	}
+	return err
+}
+
+// finishRequestLocked records the terminal error, removes the active entry
+// only if a still owns a.key, closes a.done once, and wakes capacity waiters.
+func (r *Resolver) finishRequestLocked(a *request, err error) {
 	a.err = err
-	delete(r.active, a.key)
+	if r.active[a.key] == a {
+		delete(r.active, a.key)
+	}
 	close(a.done)
 	if r.space != nil {
 		close(r.space)

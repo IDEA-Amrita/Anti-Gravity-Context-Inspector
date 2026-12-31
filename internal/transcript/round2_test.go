@@ -41,12 +41,14 @@ func TestRound2Schema(t *testing.T) {
 		if e == nil || len(p.Raw) != 0 || p.Status == VerifiedFull {
 			t.Error("invalid authority", v.key)
 		}
+		var hook hookErrors
 		next.boundary = func(stage string) {
 			if stage == "fields" {
-				writeLog(t, r.full, good+good)
+				hook.record(writeFileRaw(r.full, good+good))
 			}
 		}
 		p, e = next.Resolve(context.Background(), s.Steps[0])
+		hook.check(t)
 		assertRejected(t, p, e, ErrFullSnapshotStale)
 		if errors.Is(e, ErrFullFieldType) || errors.Is(e, ErrUnsupportedSelectionField) {
 			t.Fatal(e)
